@@ -1,0 +1,54 @@
+name: koottu
+description: Voice-first production operations for self-help groups.
+publish_to: none
+version: 0.1.0+1
+environment:
+  sdk: '>=3.11.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  flutter_riverpod: ^2.6.1
+  go_router: ^17.3.0
+  intl: ^0.20.2
+  cupertino_icons: ^1.0.9
+  uuid: ^4.5.3
+  record: ^6.2.1
+  just_audio: ^0.10.6
+  file_picker: '>=11.0.3 <13.0.0'
+  url_launcher: ^6.3.2
+  flutter_secure_storage: ^9.2.4
+  firebase_core: ^4.14.0
+  firebase_messaging: ^16.7.0
+  drift: 2.32.0
+  koottu_io:
+    path: packages/koottu_io
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/
+    - assets/fonts/OFL-Latin.txt
+    - assets/fonts/OFL-Malayalam.txt
+    - assets/fonts/OFL-Devanagari.txt
+    - lib/l10n/
+  fonts:
+    - family: Roboto
+      fonts:
+        - asset: assets/fonts/NotoSans-Regular.ttf
+    - family: Noto Sans
+      fonts:
+        - asset: assets/fonts/NotoSans-Regular.ttf
+        - asset: assets/fonts/NotoSans-Bold.ttf
+          weight: 700
+    - family: Noto Sans Malayalam
+      fonts:
+        - asset: assets/fonts/NotoSansMalayalam.ttf
+    - family: Noto Sans Devanagari
+      fonts:
+        - asset: assets/fonts/NotoSansDevanagari.ttf
+

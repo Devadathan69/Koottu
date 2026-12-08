@@ -1,0 +1,405 @@
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Literal
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
+Email = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        to_lower=True,
+        pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$",
+        max_length=254,
+    ),
+]
+Contact = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        to_lower=True,
+        pattern=r"^(?:[^\s@]+@[^\s@]+\.[^\s@]+|\+[1-9][0-9]{7,14})$",
+        max_length=254,
+    ),
+]
+Qty = Annotated[int, Field(strict=True, gt=0, le=10000000)]
+Money = Annotated[int, Field(strict=True, ge=0, le=10**12)]
+PosMoney = Annotated[int, Field(strict=True, gt=0, le=10**12)]
+Locale = Literal["en", "ml", "hi"]
+Op = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+BusinessType = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
+class Body(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class Version(Body):
+    expected_version: Annotated[int, Field(gt=0)]
+
+
+class Login(Body):
+    email: Email
+    password: str = Field(min_length=1, max_length=128)
+
+
+class GroupCreate(Body):
+    name: Text
+    production_type: Text
+    # Keep the serialization of older group-creation requests for command retries.
+    business_type: BusinessType | None = Field(default=None, exclude_if=lambda value: value is None)
+    steps: list[Op] = Field(
+        default_factory=lambda: ["prepare", "produce", "pack", "deliver"],
+        min_length=1,
+        max_length=16,
+    )
+    bottleneck: Op | None = None
+
+    @model_validator(mode="after")
+    def distinct_steps(self):
+        if len(set(self.steps)) != len(self.steps) or (
+            self.bottleneck and self.bottleneck not in self.steps
+        ):
+            raise ValueError("Review the ordered stages and the limiting operation.")
+        return self
+
+
+class GroupBusinessType(Body):
+    business_type: BusinessType | None
+
+
+class Invite(Body):
+    email: Contact
+    role: Literal["member", "operator", "leader"] = "member"
+    # Older clients create a shareable link. Keep their command fingerprints unchanged.
+    delivery: Literal["email", "whatsapp"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class Join(Body):
+    token: Text
+    decision: Literal["accept", "decline"]
+
+
+class Preferences(Body):
+    locale: Locale | None = None
+    notify: bool = False
+    quiet_start: int = Field(default=21, ge=0, le=23)
+    quiet_end: int = Field(default=8, ge=0, le=23)
+    timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=100)
+
+
+class Policy(Body):
+    kind: Literal["piece", "task", "surplus"]
+    weights: dict[str, Qty] = {}
+    negative_surplus: Literal["hold_for_review"] = "hold_for_review"
+
+
+class Draft(Body):
+    title: Text
+    source: str = Field(default="", max_length=12000)
+    media_id: str | None = None
+
+
+class EditDraft(Version):
+    title: Text
+    source: str = Field(max_length=12000)
+
+
+class Extract(Version):
+    language: Locale = "en"
+
+
+class Fields(Body):
+    product: Text
+    buyer_name: Text
+    buyer_email: Contact
+    quantity: Qty
+    unit: Text
+    unit_price_paise: PosMoney
+    due: date
+    advance_paise: Money | None = None
+    material: Text
+    dimensions: Text
+    finish: Text
+    criteria: Text
+    sample_required: bool = True
+    payment_terms: Text
+
+
+class Confirm(Version):
+    fields: Fields
+    critical_fields_reviewed: Literal[True]
+
+
+class Line(Body):
+    category: Literal[
+        "material",
+        "labour",
+        "setup",
+        "inspection",
+        "packing",
+        "transport",
+        "coordination",
+        "other",
+    ]
+    label: Text
+    quantity: Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=4)]
+    unit: Text
+    unit_price_paise: Money | None = None
+    waste_percent: Annotated[Decimal, Field(ge=0, le=100)] = Decimal(0)
+    provenance: Literal["measured", "estimated", "missing"]
+    sample_id: str | None = None
+    measurement: str | None = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def known_rate(self):
+        if (self.unit_price_paise is None) != (self.provenance == "missing"):
+            raise ValueError("Missing inputs must be marked missing.")
+        return self
+
+
+class Costing(Version):
+    replaces: str | None = None
+    offered_price_paise: PosMoney | None = None
+    lines: list[Line] = Field(min_length=1, max_length=100)
+    target_margin: Annotated[Decimal, Field(ge=0, lt=1)] | None = None
+
+
+class Plan(Version):
+    opening_cash_paise: Money | None = None
+    promised_advance_paise: Money | None = None
+    material_due_paise: Money | None = None
+    material_ready: bool | None = None
+    equipment_ready: bool | None = None
+    deadline_checked: bool | None = None
+
+
+class Available(Body):
+    day: date
+    capacity: Money
+    skills: list[Op] = Field(min_length=1, max_length=5)
+
+
+class BatchSplit(Version):
+    batch_id: Text
+    quantity: Qty
+    name: Text
+    remaining_name: Text
+
+
+class Assign(Version):
+    batch_id: str | None = None
+    member_id: Text
+    operation: Op
+    quantity: Qty
+    due: date
+    rate_paise: Money
+
+
+class Respond(Body):
+    revision: int = Field(gt=0)
+    decision: Literal["accept", "decline", "counter"]
+    counter: Qty | None = None
+
+    @model_validator(mode="after")
+    def counter_quantity(self):
+        if (self.decision == "counter") != (self.counter is not None):
+            raise ValueError("A counter needs a quantity.")
+        return self
+
+
+class Sample(Version):
+    decision: Literal["accepted", "rejected"]
+    criteria: Text
+    media_id: str | None = None
+    observations: dict[str, Decimal] = Field(default_factory=dict, max_length=12)
+
+    @model_validator(mode="after")
+    def measured_values(self):
+        if any(
+            not value.is_finite() or value <= 0 or len(label) > 80
+            for label, value in self.observations.items()
+        ):
+            raise ValueError("Record positive sample measurements with units.")
+        return self
+
+
+class Progress(Body):
+    event_id: Annotated[str, StringConstraints(pattern=r"^[a-fA-F0-9-]{36}$")]
+    assignment_id: Text
+    revision: int = Field(gt=0)
+    delta: Qty
+    occurred_at: datetime
+
+    @model_validator(mode="after")
+    def offset_required(self):
+        if self.occurred_at.tzinfo is None:
+            raise ValueError("Include a timezone offset.")
+        return self
+
+
+class Inspect(Version):
+    progress_id: Text
+    accepted: Money
+    rejected: Money
+    criteria: Text
+
+
+class Amendment(Version):
+    request: Text
+
+
+class Analyze(Version):
+    batch_ids: list[str] | None = Field(default=None, min_length=1, max_length=120)
+    proposed_material: Text | None = None
+    proposed_dimensions: Text | None = None
+    proposed_criteria: Text | None = None
+    proposed_payment_terms: Text | None = None
+    available_extra_minutes: int | None = Field(default=None, ge=0)
+    cash_available_paise: Money | None = None
+    proposed_finish: Text
+    affected_quantity: Qty
+    material_per_unit_paise: Money
+    labour_per_unit_paise: Money
+    minutes_per_unit: int = Field(ge=0, le=10000000)
+    revised_due: date
+    handling: Literal["alter", "reuse", "remake"]
+    counts_confirmed: Literal[True]
+    rates_confirmed: Literal[True]
+
+
+class Decision(Body):
+    revision: int = Field(gt=0)
+    decision: Literal["approve", "decline"]
+
+
+class ReviewLink(Version):
+    subject: Literal["quote", "change", "delivery", "sample", "status"]
+    change_id: str | None = None
+
+
+class BuyerDecision(Decision):
+    token: Text
+    message: str = Field(default="", max_length=600)
+
+
+class BuyerMessage(Body):
+    token: Text
+    message: Text
+    kind: Literal["message", "change_request"] = "message"
+
+
+class Correction(Body):
+    order_id: Text
+    source: Text
+    reason: Text
+
+
+class Resolve(Body):
+    adjustment_paise: int = Field(ge=-(10**12), le=10**12)
+    reason: Text
+
+
+class Payment(Version):
+    direction: Literal["buyer_receipt", "member_payment"]
+    member_id: str | None = None
+    amount_paise: PosMoney
+    status: Literal["proposed", "approved", "initiated", "failed", "unknown", "confirmed"]
+    evidence: str | None = Field(default=None, max_length=400)
+    reviewed: bool = False
+    method: Literal["cash", "bank", "upi", "other"] | None = None
+
+    @model_validator(mode="after")
+    def evidence_check(self):
+        if self.status == "confirmed" and (not self.reviewed or not self.evidence):
+            raise ValueError("A confirmed payment requires reviewed evidence.")
+        if (self.direction == "member_payment") != bool(self.member_id):
+            raise ValueError("Choose a member for member payments only.")
+        return self
+
+
+class Settlement(Version):
+    actual_cost_paise: Money | None = None
+    reviewed_costs: bool = False
+
+
+class Evidence(Body):
+    basis: Literal["recipient", "bank_statement", "cash_witness"] | None = None
+    evidence: Text
+    reviewed: Literal[True]
+    outcome: Literal["confirmed", "failed"]
+
+
+class Assisted(Body):
+    participant_id: Text
+    scope: list[Literal["order_draft", "progress_draft", "account_explanation"]] = Field(
+        min_length=1, max_length=3
+    )
+    minutes: int = Field(ge=1, le=30)
+
+
+class Consent(Body):
+    decision: Literal["allow", "decline", "end"]
+
+
+class AssistedDraft(Body):
+    purpose: Literal["order_draft", "progress_draft"]
+    text: Text
+
+
+class Device(Body):
+    token: Text
+
+
+class Speak(Body):
+    text: str = Field(min_length=1, max_length=1400)
+    language: Locale
+
+
+class Sync(Body):
+    batch_id: Text
+    progress: Progress
+
+
+class MediaIntent(Body):
+    mime: Literal[
+        "audio/wav",
+        "audio/webm",
+        "audio/mp4",
+        "image/png",
+        "image/jpeg",
+        "application/pdf",
+    ]
+    size: int = Field(gt=0, le=5 * 1024 * 1024)
+
+
+class Transcribe(Body):
+    media_id: Text
+    language: Locale
+
+
+class RetainTerms(Version):
+    reason: Text
+    safety_reviewed: bool
+
+
+class ProfileConsent(Body):
+    name: Text
+    version: Literal["pilot-1"]
+    agree: Literal[True]
+
+
+class Removal(Body):
+    confirm: Literal[True]
+
+
+class MembershipEdit(Body):
+    status: Literal["remove", "leave"]
+
+
+class ToolMessage(Body):
+    message: str = Field(min_length=1, max_length=4000)
+    subject_id: str | None = None
+    language: Locale = "en"

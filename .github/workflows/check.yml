@@ -1,0 +1,53 @@
+name: Koottu checks
+on: [push, pull_request]
+permissions: {contents: read}
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: koottu, POSTGRES_PASSWORD: ci_only, POSTGRES_DB: koottu_test }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 12
+    env:
+      DATABASE_URL: postgresql+psycopg://koottu:ci_only@localhost:5432/koottu_test
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -r infra/requirements-dev.txt
+      - run: ruff check services fixtures scripts db
+      - name: Create isolated CI roles
+        env: {PGPASSWORD: ci_only}
+        run: psql -h localhost -U koottu -d koottu_test -v ON_ERROR_STOP=1 -c "CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE koottu_runtime LOGIN PASSWORD 'ci_disposable';"
+      - run: alembic upgrade head
+      - name: Apply server-only runtime grants
+        env: {PGPASSWORD: ci_only}
+        run: psql -h localhost -U koottu -d koottu_test -v ON_ERROR_STOP=1 -f infra/runtime_role.sql
+      - run: python -m pytest -q services/api/tests
+        env: {KOOTTU_VERIFY_PG: "1"}
+      - name: Exercise field workflows with the migrated PostgreSQL runtime login
+        env:
+          KOOTTU_FIELD_TEST_DATABASE_URL: postgresql+psycopg://koottu_runtime:ci_disposable@localhost:5432/koottu_test
+        run: python -m pytest -q services/api/tests/test_field_release.py
+  clients:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: apps/koottu_flutter } }
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@v4
+        with: { java-version: '17', distribution: temurin }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.44.2', channel: stable, cache: true }
+      - run: flutter pub get
+      - run: python ../../scripts/prepare_drift.py
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
+      - run: dart run tool/check_offline_storage.dart
+      - run: flutter build web --release --no-web-resources-cdn
+      - run: node --test test/offline_shell_test.cjs
+      - run: flutter build apk --debug
+

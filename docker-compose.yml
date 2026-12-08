@@ -1,0 +1,53 @@
+name: koottu
+x-service: &service
+  build:
+    context: .
+    dockerfile: infra/Dockerfile.dev
+  env_file: .env
+  environment:
+    KOOTTU_ENV: demo
+    DATABASE_URL: postgresql+psycopg://koottu:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/koottu
+  volumes:
+    - media:/srv/koottu/.koottu/media
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: koottu
+      POSTGRES_USER: koottu
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U koottu"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  migrate:
+    <<: *service
+    command: ["alembic","upgrade","head"]
+    depends_on:
+      db: { condition: service_healthy }
+  api:
+    <<: *service
+    ports: ["127.0.0.1:8031:8031"]
+    volumes:
+      - media:/srv/koottu/.koottu/media
+      - ./apps/koottu_flutter/build/web:/srv/koottu/apps/koottu_flutter/build/web:ro
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8031/health',timeout=3)"]
+      interval: 10s
+      timeout: 4s
+      retries: 10
+  worker:
+    <<: *service
+    command: ["python","-m","services.worker.worker"]
+    restart: unless-stopped
+    depends_on:
+      api: { condition: service_healthy }
+volumes:
+  data:
+  media:
+

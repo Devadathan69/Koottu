@@ -1,0 +1,14 @@
+{$KOOTTU_HOST} {
+    encode zstd gzip
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        X-Frame-Options DENY
+        Permissions-Policy "microphone=(self), camera=(self), geolocation=()"
+    }
+    @metadata path /index.html / /flutter_bootstrap.js /koottu-offline.js /firebase-messaging-sw.js
+    header @metadata Cache-Control "no-cache"
+    reverse_proxy api:8031
+}
+

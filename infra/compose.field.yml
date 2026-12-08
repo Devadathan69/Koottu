@@ -1,0 +1,48 @@
+name: koottu-field
+x-runtime: &runtime
+  build:
+    context: ..
+    dockerfile: infra/Dockerfile
+    args:
+      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+      FCM_API_KEY: ${FCM_WEB_API_KEY:-}
+      FCM_APP_ID: ${FCM_WEB_APP_ID:-}
+      FCM_SENDER_ID: ${FCM_SENDER_ID:-}
+      FCM_WEB_VAPID_KEY: ${FCM_WEB_VAPID_KEY:-}
+  image: koottu-field:${RELEASE_TAG:?Set a unique release tag}
+  env_file: ${KOOTTU_FIELD_ENV_FILE:?Set absolute path to protected environment file}
+  restart: unless-stopped
+  environment: {KOOTTU_FIELD_IMAGE: '1'}
+  security_opt: [no-new-privileges:true]
+services:
+  migrate:
+    <<: *runtime
+    restart: 'no'
+    environment:
+      KOOTTU_FIELD_IMAGE: '1'
+      DATABASE_URL: ${KOOTTU_MIGRATION_URL:?Set the migration connection in the deployment shell}
+    command: [alembic, upgrade, head]
+  api:
+    <<: *runtime
+    depends_on: {migrate: {condition: service_completed_successfully}}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8031/health',timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 4
+  worker:
+    <<: *runtime
+    command: [python, -m, services.worker.worker]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+  https:
+    image: caddy:2-alpine
+    environment:
+      KOOTTU_HOST: ${KOOTTU_HOST:?Set the DNS hostname}
+    restart: unless-stopped
+    ports: ['80:80','443:443']
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, certs:/data, caddyconfig:/config]
+    depends_on: {api: {condition: service_healthy}}
+volumes:
+  certs:
+  caddyconfig:
+

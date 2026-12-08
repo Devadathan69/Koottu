@@ -1,0 +1,39 @@
+# HTTP API
+
+Start the server and visit `/docs` for request schemas and executable examples, or download `/openapi.json`. All application routes below use the `/v1` prefix. `GET /health` queries the database and reports the environment.
+
+## Authentication and writes
+
+Supply `Authorization: Bearer <access-token>`. A user with more than one active membership selects a group with `X-Group-ID`. The server resolves the role from the verified identity and active membership. The buyer review link independently restricts order, recipient, purpose, version, expiry and revocation. Production buyer decisions recheck the verified email against Supabase Auth.
+
+Use a new UUID as `Idempotency-Key` for each intended command. Reuse it with the same body on retry. Versioned commands receive the last observed `expected_version`, which is the order's mutation counter. `revision` identifies the specific commercial specification. A proposal has its own version. On HTTP 409, read current state and present the discrepancy before making a fresh decision.
+
+Ordinary JSON responses wrap `data`, `version` and `request_id`. Errors include `code`, `message_key`, `details` and `request_id`. Typical statuses are 401 for authentication, 403 for insufficient scope, 404 for unavailable objects, 409 for state or version conflicts, 410 for an expired/revoked review, and 422 for invalid input. Media content, receipt downloads and health use their declared representations.
+
+## Workflow routes
+
+| Actor and purpose | Methods and paths |
+| --- | --- |
+| Identity and membership | GET `/me`, `/team`. POST `/groups`, `/groups/{gid}/business-type`, `/groups/{gid}/invites`, `/invites/respond`, `/me/preferences`, `/me/availability`, `/team/policies` |
+| Intake and evidence | POST `/orders`, `/orders/{oid}/extract`, `/orders/{oid}/confirm-fields`. PATCH `/orders/{oid}/draft`. GET `/orders`, `/orders/{oid}` |
+| Cost and plan | POST `/orders/{oid}/quotes`, `/orders/{oid}/plans`, `/orders/{oid}/assignments`. A member responds to an offer at `/assignments/{aid}/respond` |
+| Buyer agreement | POST `/orders/{oid}/review-links`, `/review-links/{rid}/revoke`. GET `/review/{token}` after signing in. POST `/review/message`, `/review/decision`. Subjects are quote, change and delivery |
+| Production | POST `/orders/{oid}/samples`, `/orders/{oid}/release`, `/batches/{bid}/progress`, `/batches/{bid}/inspect`. Members read `/me/work`. POST `/sync/events` accepts a batch plus progress with a durable client event ID |
+| Change Ripple | POST `/orders/{oid}/changes`, `/changes/{cid}/analyze`, `/changes/{cid}/approve`, `/changes/{cid}/apply`. A declined change can be reviewed at POST `/changes/{cid}/retain-terms`. Approved receipt available to the leader at GET `/changes/{cid}/receipt.txt` |
+| Accounts | GET `/members/me/accounts`. POST `/orders/{oid}/payments`, `/payments/{pid}/record-evidence`, `/corrections`, `/corrections/{cid}/resolve`, `/orders/{oid}/settlements`, `/settlements/{sid}/approve` |
+| Assistance | POST or GET `/assist/sessions`. POST `/assist/sessions/{sid}/respond` and `/assist/sessions/{sid}/drafts`. GET `/assist/sessions/{sid}/account` and `/me/assisted-drafts` |
+| Worklist and tools | GET `/me/tasks`, `/agent/tools`. POST `/tasks/{tid}/acknowledge`, `/agent/actions`, `/devices/register`, `/devices/unregister`. WhatsApp preparation creates a user-reviewed draft. User-reported sharing has a separate command |
+| Speech and media | POST `/media/upload-intent`, PUT bytes to `/media/{mid}/content`, GET `/media/{mid}/read-url`. POST `/speech/transcribe`, `/speech/speak` |
+
+Group creation accepts an optional `business_type` of up to 80 characters. The active group's type is available in `GET /me`. A leader can update it with `{"business_type":"Catering"}` or clear it with `{"business_type":null}`.
+
+## Example buyer decision
+
+Send this body to `POST /v1/review/decision` with the intended buyer's access token and a command key. Use the token and proposal revision returned by the scoped review.
+
+```json
+{"token":"<review-token>","revision":1,"decision":"approve"}
+```
+
+A successful response records that buyer's decision. A change also requires all named internal approvals and the leader's apply command. The immutable receipt records the affected batch, amount, time, revised terms and approval history. Money fields are integer INR paise, counts are whole units, and unknown facts remain null or explicitly unresolved. Corrections append adjustment lines. A payment with an unknown outcome must be reconciled against evidence before it reduces a balance.
+
