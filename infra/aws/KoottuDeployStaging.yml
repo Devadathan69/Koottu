@@ -1,0 +1,15 @@
+schemaVersion: '2.2'
+description: Deploy a commit-tagged Koottu image to staging.
+parameters:
+  ReleaseSha:
+    type: String
+    description: Full lowercase Git commit SHA.
+    allowedPattern: '^[0-9a-f]{40}$'
+    interpolationType: ENV_VAR
+mainSteps:
+  - action: aws:runShellScript
+    name: deployKoottu
+    inputs:
+      timeoutSeconds: '900'
+      runCommand:
+        - 'exec /usr/local/sbin/koottu-deploy "$SSM_ReleaseSha"'
