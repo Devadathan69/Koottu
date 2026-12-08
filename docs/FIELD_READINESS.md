@@ -82,3 +82,8 @@ Automatic session expiry locks the client and clears cached private screens whil
 
 The field release web bundle was compiled locally. Browser sign-in and buyer identity prompts were exercised without provider credentials. A real field database restore, external origin, owner-signed APK, native-language recordings, OS notifications and the physical two-phone journey still require owner-provisioned staging.
 
+## AWS staging browser push acceptance
+
+- Add the five public Firebase web values from one staging Firebase project to the GitHub `staging` environment: `FCM_PROJECT_ID`, `FCM_WEB_API_KEY`, `FCM_WEB_APP_ID`, `FCM_SENDER_ID`, and `FCM_WEB_VAPID_KEY`. The image builds them into the Flutter web client. Keep the sender service account JSON only in the staging server configuration; never commit it or put it in an Actions variable.
+- After changing a web value, publish a fresh reviewed main revision. Rerunning a previously published revision reuses its immutable ECR image and cannot update the values bundled in it. Check that the new revision actually built an image, deployed successfully, and reports `push_configured: true` at `/ready`. This confirms readiness, not delivery.
+- With a dedicated test account in a supported browser on the staging HTTPS site, enable device alerts and grant notification permission. Background the site, then trigger one ordinary synthetic Koottu reminder. Confirm that the OS notification appears and that the same reminder remains in the in-app inbox. Keep Android delivery as a separate check; an unsigned or unconfigured build does not establish it.
