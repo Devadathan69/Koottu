@@ -14,7 +14,7 @@ class Panel extends StatelessWidget {
   const Panel(
     this.child, {
     super.key,
-    this.color = Colors.white,
+    this.color = KoottuColors.paper,
     this.padding = const EdgeInsets.all(16),
   });
   @override
@@ -22,8 +22,10 @@ class Panel extends StatelessWidget {
     width: double.infinity,
     child: Material(
       color: color,
+      elevation: 1,
+      shadowColor: KoottuColors.green.withValues(alpha: .06),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(18),
         side: const BorderSide(color: KoottuColors.line),
       ),
       child: Padding(padding: padding, child: child),
@@ -140,7 +142,15 @@ class Tile extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 15),
         child: Column(
           children: [
-            Icon(icon, size: 32, color: ink),
+            Container(
+              width: 50,
+              height: 50,
+              decoration: BoxDecoration(
+                color: ink.withValues(alpha: .11),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 27, color: ink),
+            ),
             const SizedBox(height: 8),
             Text(
               tr(c, label),
@@ -326,7 +336,9 @@ Widget linkCard(
   IconData icon,
   VoidCallback tap,
 ) => Material(
-  color: Colors.white,
+  color: KoottuColors.paper,
+  elevation: 1,
+  shadowColor: KoottuColors.green.withValues(alpha: .06),
   shape: RoundedRectangleBorder(
     borderRadius: BorderRadius.circular(16),
     side: const BorderSide(color: KoottuColors.line),
@@ -382,15 +394,21 @@ class PageFrame extends ConsumerWidget {
           ]
         : [
             Icons.home_outlined,
-            Icons.assignment_outlined,
-            Icons.groups_outlined,
-            Icons.grid_view_outlined,
+            Icons.inventory_2_outlined,
+            Icons.diversity_3_outlined,
+            Icons.grid_view_rounded,
           ];
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: color,
+        backgroundColor: KoottuColors.paper,
+        foregroundColor: KoottuColors.word,
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(3),
+          child: Container(color: color, height: 3),
+        ),
         leading: IconButton(
           tooltip: tr(c, 'back'),
+          color: color,
           icon: Icon(nav ? Icons.menu : Icons.arrow_back),
           onPressed: () {
             if (nav) {
@@ -407,14 +425,14 @@ class PageFrame extends ConsumerWidget {
           children: [
             Text(
               tr(c, title),
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 20),
+              style: Theme.of(c).appBarTheme.titleTextStyle,
             ),
             if (subtitle != null)
               Text(
                 subtitle!,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13),
+                style: const TextStyle(fontSize: 12, color: KoottuColors.muted),
               ),
           ],
         ),
@@ -428,13 +446,15 @@ class PageFrame extends ConsumerWidget {
         ],
       ),
       body: SafeArea(
-        child: Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: wide ? 950 : 560),
-            child: ListView(
-              padding: const EdgeInsets.all(16),
-              children: [child, const SizedBox(height: 24)],
+        child: KoottuBackdrop(
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: wide ? 950 : 560),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 20, 16, 28),
+                children: [child, const SizedBox(height: 24)],
+              ),
             ),
           ),
         ),
@@ -444,7 +464,7 @@ class PageFrame extends ConsumerWidget {
               top: false,
               child: DecoratedBox(
                 decoration: const BoxDecoration(
-                  color: Colors.white,
+                  color: KoottuColors.paper,
                   border: Border(top: BorderSide(color: KoottuColors.line)),
                 ),
                 child: Row(
@@ -457,12 +477,24 @@ class PageFrame extends ConsumerWidget {
                           button: true,
                           child: InkWell(
                             onTap: () => c.go(paths[i]),
+                            borderRadius: BorderRadius.circular(14),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 2,
                                 vertical: 10,
                               ),
-                              child: Column(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: selected == i
+                                      ? color.withValues(alpha: .10)
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Icon(
@@ -482,6 +514,7 @@ class PageFrame extends ConsumerWidget {
                                     ),
                                   ),
                                 ],
+                                ),
                               ),
                             ),
                           ),
@@ -494,4 +527,61 @@ class PageFrame extends ConsumerWidget {
           : null,
     );
   }
+}
+
+class KoottuBackdrop extends StatelessWidget {
+  final Widget child;
+  const KoottuBackdrop({required this.child, super.key});
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      const Positioned.fill(child: CustomPaint(painter: _BrandBackdropPainter())),
+      child,
+    ],
+  );
+}
+
+class _BrandBackdropPainter extends CustomPainter {
+  const _BrandBackdropPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final top = Paint()
+      ..color = KoottuColors.leaf.withValues(alpha: .58)
+      ..style = PaintingStyle.fill;
+    final bottom = Paint()
+      ..color = KoottuColors.honey.withValues(alpha: .40)
+      ..style = PaintingStyle.fill;
+    canvas.drawCircle(Offset(size.width * .97, size.height * .05), 150, top);
+    canvas.drawCircle(Offset(size.width * .03, size.height * .96), 115, bottom);
+
+    final wave = Paint()
+      ..color = KoottuColors.green.withValues(alpha: .07)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    final path = Path()
+      ..moveTo(-20, size.height * .16)
+      ..cubicTo(
+        size.width * .25,
+        size.height * .10,
+        size.width * .48,
+        size.height * .22,
+        size.width * .72,
+        size.height * .15,
+      )
+      ..cubicTo(
+        size.width * .84,
+        size.height * .11,
+        size.width * .94,
+        size.height * .13,
+        size.width + 20,
+        size.height * .09,
+      );
+    canvas.drawPath(path, wave);
+  }
+
+  @override
+  bool shouldRepaint(covariant _BrandBackdropPainter oldDelegate) => false;
 }

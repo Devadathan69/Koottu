@@ -136,7 +136,7 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
                 borderRadius: BorderRadius.circular(10),
                 child: o['unit'] == 'bag'
                     ? Image.asset(
-                        'assets/bag.webp',
+                        'assets/bag_v2.png',
                         width: 48,
                         height: 64,
                         fit: BoxFit.contain,

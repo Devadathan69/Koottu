@@ -19,6 +19,7 @@
   "nextPage": "Next page",
   "@@locale": "en",
   "welcome": "Welcome to Koottu",
+  "welcomeTo": "Welcome to",
   "tagline": "Manage orders, work and payments together, in your language.",
   "chooseRole": "How will you use Koottu?",
   "groupLeader": "Group leader",

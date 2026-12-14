@@ -68,10 +68,51 @@ class LanguageMenu extends ConsumerWidget {
   );
 }
 
-class Welcome extends ConsumerWidget {
+class Welcome extends ConsumerStatefulWidget {
   const Welcome({super.key});
+
   @override
-  Widget build(BuildContext c, WidgetRef ref) {
+  ConsumerState<Welcome> createState() => _WelcomeState();
+}
+
+class _WelcomeState extends ConsumerState<Welcome>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _entrance;
+
+  @override
+  void initState() {
+    super.initState();
+    _entrance = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2400),
+    )..forward();
+  }
+
+  @override
+  void dispose() {
+    _entrance.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    return AnimatedBuilder(
+      animation: _entrance,
+      builder: (context, _) => _buildWelcome(context),
+    );
+  }
+
+  Widget _buildWelcome(BuildContext c) {
+    final waterProgress = Curves.easeOutCubic.transform(
+      (_entrance.value / .62).clamp(0.0, 1.0),
+    );
+    final settle = Curves.easeOutCubic.transform(
+      ((_entrance.value - .16) / .58).clamp(0.0, 1.0),
+    );
+    final roleReveal = Curves.easeOutCubic.transform(
+      ((_entrance.value - .52) / .40).clamp(0.0, 1.0),
+    );
+
     void choose(String role) => c.push(
       role == 'buyer'
           ? '/buyer'
@@ -83,7 +124,7 @@ class Welcome extends ConsumerWidget {
       Tile(
         'groupLeader',
         'leaderHint',
-        Icons.groups_outlined,
+        Icons.manage_accounts_outlined,
         KoottuColors.lavender,
         KoottuColors.voice,
         () => choose('leader'),
@@ -91,7 +132,7 @@ class Welcome extends ConsumerWidget {
       Tile(
         'shgMember',
         'memberHint',
-        Icons.person_outline,
+        Icons.assignment_ind_outlined,
         KoottuColors.leaf,
         KoottuColors.green,
         () => choose('member'),
@@ -99,7 +140,7 @@ class Welcome extends ConsumerWidget {
       Tile(
         'buyer',
         'buyerHint',
-        Icons.inventory_2_outlined,
+        Icons.shopping_bag_outlined,
         KoottuColors.sky,
         KoottuColors.blue,
         () => choose('buyer'),
@@ -107,7 +148,7 @@ class Welcome extends ConsumerWidget {
       Tile(
         'cafe',
         'assistedHint',
-        Icons.storefront_outlined,
+        Icons.support_agent_outlined,
         KoottuColors.honey,
         KoottuColors.amber,
         () => choose('operator'),
@@ -149,100 +190,341 @@ class Welcome extends ConsumerWidget {
         ),
       ],
     );
-    final intro = Column(
+    final intro = _AnimatedIntro(
+      settle: settle,
+      context: c,
+    );
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: CustomPaint(
+              painter: _WaterFlowPainter(
+                progress: waterProgress,
+                opacity: (1 - settle).clamp(0.0, 1.0),
+              ),
+            ),
+          ),
+        ),
+        Scaffold(
+          backgroundColor: Colors.transparent,
+          body: SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1000),
+                  child: LayoutBuilder(
+                    builder: (c, box) {
+                      final wide = box.maxWidth >= 800;
+                      return StackList([
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          children: [brand, const LanguageMenu()],
+                        ),
+                        SizedBox(height: wide ? 22 : 0),
+                        if (wide)
+                          Panel(
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(18),
+                                    child: intro,
+                                  ),
+                                ),
+                                const SizedBox(width: 32),
+                                Expanded(
+                                  child: Opacity(
+                                    opacity: roleReveal,
+                                    child: Transform.translate(
+                                      offset: Offset(0, 18 * (1 - roleReveal)),
+                                      child: StackList([
+                                        heading(c, 'chooseRole'),
+                                        tiles,
+                                      ]),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            padding: const EdgeInsets.all(32),
+                          )
+                        else ...[
+                          intro,
+                          Opacity(
+                            opacity: roleReveal,
+                            child: Transform.translate(
+                              offset: Offset(0, 18 * (1 - roleReveal)),
+                              child: tiles,
+                            ),
+                          ),
+                        ],
+                        if (developerDemo && ref.watch(sessionProvider).demo)
+                          Center(
+                            child: Text(
+                              tr(c, 'syntheticDemo'),
+                              style: const TextStyle(
+                                color: KoottuColors.muted,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                        if (!wide)
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Image.asset(
+                              'assets/landscape_v2.png',
+                              height: 46,
+                              fit: BoxFit.cover,
+                              excludeFromSemantics: true,
+                            ),
+                          ),
+                      ], gap: 14);
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _AnimatedIntro extends StatelessWidget {
+  final double settle;
+  final BuildContext context;
+  const _AnimatedIntro({required this.settle, required this.context});
+
+  @override
+  Widget build(BuildContext _) {
+    final finalIntro = Column(
       children: [
         Image.asset(
-          'assets/welcome.webp',
+          'assets/welcome_v2.png',
           width: 450,
           fit: BoxFit.contain,
           excludeFromSemantics: true,
         ),
         const SizedBox(height: 14),
         Text(
-          tr(c, 'welcome'),
+          tr(context, 'welcome'),
           textAlign: TextAlign.center,
-          style: Theme.of(c).textTheme.headlineMedium,
+          style: Theme.of(context).textTheme.headlineMedium,
         ),
         const SizedBox(height: 7),
         Text(
-          tr(c, 'tagline'),
+          tr(context, 'tagline'),
           textAlign: TextAlign.center,
           style: const TextStyle(fontSize: 16, color: KoottuColors.muted),
         ),
       ],
     );
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1000),
-              child: LayoutBuilder(
-                builder: (c, box) {
-                  final wide = box.maxWidth >= 800;
-                  return StackList([
-                    Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 8,
-                      children: [brand, const LanguageMenu()],
-                    ),
-                    SizedBox(height: wide ? 22 : 0),
-                    if (wide)
-                      Panel(
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Padding(
-                                padding: const EdgeInsets.all(18),
-                                child: intro,
-                              ),
-                            ),
-                            const SizedBox(width: 32),
-                            Expanded(
-                              child: StackList([
-                                heading(c, 'chooseRole'),
-                                tiles,
-                              ]),
-                            ),
-                          ],
-                        ),
-                        padding: const EdgeInsets.all(32),
-                      )
-                    else ...[
-                      intro,
-                      tiles,
-                    ],
-                    if (developerDemo && ref.watch(sessionProvider).demo)
-                      Center(
-                        child: Text(
-                          tr(c, 'syntheticDemo'),
-                          style: const TextStyle(
-                            color: KoottuColors.muted,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
-                    if (!wide)
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: Image.asset(
-                          'assets/landscape.webp',
-                          height: 46,
-                          fit: BoxFit.cover,
-                          excludeFromSemantics: true,
-                        ),
-                      ),
-                  ], gap: 14);
-                },
-              ),
-            ),
+    final splash = Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Text(
+          tr(context, 'welcomeTo'),
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: KoottuColors.green,
+            fontSize: 20,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 1.2,
           ),
         ),
-      ),
+        const SizedBox(height: 4),
+        Text(
+          'Koottu',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: KoottuColors.word,
+            fontSize: 58,
+            height: 1,
+            fontWeight: FontWeight.w900,
+            letterSpacing: -1.5,
+          ),
+        ),
+      ],
+    );
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        Opacity(
+          opacity: settle,
+          child: Transform.translate(
+            offset: Offset(0, 18 * (1 - settle)),
+            child: finalIntro,
+          ),
+        ),
+        Opacity(
+          opacity: (1 - settle).clamp(0.0, 1.0),
+          child: Transform.scale(
+            scale: 1.0 + (.12 * (1 - settle)),
+            child: splash,
+          ),
+        ),
+      ],
     );
   }
+}
+
+class _WaterFlowPainter extends CustomPainter {
+  final double progress;
+  final double opacity;
+  const _WaterFlowPainter({required this.progress, required this.opacity});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (opacity <= 0) return;
+    final height = size.height;
+    final width = size.width;
+    final base = height * (1.08 - progress * .72);
+    final paint = Paint()..style = PaintingStyle.fill;
+
+    for (var band = 0; band < 3; band++) {
+      final y = base + band * 24;
+      final path = Path()..moveTo(0, height);
+      path.lineTo(0, y);
+      path.cubicTo(
+        width * .18,
+        y - 38 - band * 9,
+        width * .34,
+        y + 34,
+        width * .52,
+        y - 4,
+      );
+      path.cubicTo(
+        width * .72,
+        y - 42,
+        width * .86,
+        y + 24,
+        width,
+        y - 16,
+      );
+      path.lineTo(width, height);
+      path.close();
+      paint.color = [
+        KoottuColors.sky,
+        KoottuColors.leaf,
+        KoottuColors.lavender,
+      ][band].withValues(alpha: opacity * (.28 - band * .05));
+      canvas.drawPath(path, paint);
+    }
+
+    final dropletPaint = Paint()
+      ..color = KoottuColors.blue.withValues(alpha: opacity * .25);
+    for (var i = 0; i < 8; i++) {
+      final x = width * ((i * .17 + progress * .22) % 1);
+      final y = height * (.88 - ((i * .11 + progress * .28) % .35));
+      canvas.drawCircle(Offset(x, y), 2.5 + (i % 3), dropletPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _WaterFlowPainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.opacity != opacity;
+}
+
+class WelcomeLoading extends StatefulWidget {
+  const WelcomeLoading({super.key});
+
+  @override
+  State<WelcomeLoading> createState() => _WelcomeLoadingState();
+}
+
+class _WelcomeLoadingState extends State<WelcomeLoading>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _flow;
+
+  @override
+  void initState() {
+    super.initState();
+    _flow = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _flow.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _flow,
+    builder: (context, _) {
+      final waterProgress = Curves.easeInOut.transform(_flow.value);
+      final pulse = Curves.easeInOut.transform(
+        (0.5 + (0.5 * _flow.value)).clamp(0.0, 1.0),
+      );
+      return Scaffold(
+        backgroundColor: KoottuColors.cream,
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _WaterFlowPainter(
+                  progress: waterProgress,
+                  opacity: .9,
+                ),
+              ),
+            ),
+            Center(
+              child: Semantics(
+                label: 'Loading Koottu',
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      tr(context, 'welcomeTo'),
+                      style: const TextStyle(
+                        color: KoottuColors.green,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 1.2,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Transform.scale(
+                      scale: .98 + (pulse * .04),
+                      child: const Text(
+                        'Koottu',
+                        style: TextStyle(
+                          color: KoottuColors.word,
+                          fontSize: 58,
+                          height: 1,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -1.5,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 30),
+                    SizedBox(
+                      width: 118,
+                      child: LinearProgressIndicator(
+                        minHeight: 4,
+                        borderRadius: BorderRadius.circular(4),
+                        backgroundColor: Colors.white.withValues(alpha: .75),
+                        color: KoottuColors.green,
+                        value: null,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
 }
 
 class SignIn extends ConsumerStatefulWidget {
