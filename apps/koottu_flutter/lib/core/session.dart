@@ -724,7 +724,7 @@ class Session extends ChangeNotifier {
           final recording = await draft(item['draft']);
           if (recording['key'] != item['id'] || recording['bytes'] == null) {
             item['state'] = 'superseded';
-              await finish();
+            await finish();
             continue;
           }
           final file = await upload(

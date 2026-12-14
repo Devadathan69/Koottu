@@ -61,6 +61,7 @@ def exercise(playwright, fixture, profile, chromium, proxy):
             ],
         )
 
+    labels = json.loads((fixture.build / 'assets/lib/l10n/app_en.arb').read_text(encoding='utf-8'))
     engine = fixture.client.app.state.engine
     prepare(engine)
     attempts = []
@@ -82,16 +83,16 @@ def exercise(playwright, fixture, profile, chromium, proxy):
         page.set_default_timeout(15000)
         go(page, "/sign-in/member")
         page.get_by_text(re.compile(r"Use demo account.*Rekha")).click()
-        see(page, "Update progress")
+        see(page, labels["updateProgress"])
         page.wait_for_function("() => navigator.serviceWorker.controller !== null")
         browser.set_offline(True)
-        click(page, "Update progress")
-        see(page, "Newly completed units")
+        click(page, labels["updateProgress"])
+        see(page, labels["newUnits"])
         fill(page, "7")
-        click(page, "Review and correct details")
-        see(page, "Confirm this progress update")
-        click(page, "Confirm")
-        see(page, "Queued")
+        click(page, labels["reviewFields"])
+        see(page, labels["confirmProgress"])
+        click(page, labels["confirm"])
+        see(page, labels["queued"])
         assert not attempts
         verify(engine)
         print("Offline progress queued locally", flush=True)
@@ -101,8 +102,8 @@ def exercise(playwright, fixture, profile, chromium, proxy):
         page.set_default_timeout(15000)
         go(page, "/sync")
         assert not page.evaluate("navigator.onLine")
-        see(page, "Queued")
-        see(page, "Newly completed units")
+        see(page, labels["queued"])
+        see(page, labels["newUnits"])
         verify(engine)
         print("Queue survived a full browser restart without connectivity", flush=True)
         with page.expect_response(lambda r: r.url.endswith("/sync/events"), timeout=30000) as reply:
@@ -114,7 +115,8 @@ def exercise(playwright, fixture, profile, chromium, proxy):
         verify(engine, retry_key)
         # No tap or reload: the 20-second timer must retry after its backoff
         # and the open queue must show the eventual acknowledgement.
-        see(page, "Synced", timeout=48000)
+        see(page, labels["request_failed"])
+        see(page, labels["synced"], timeout=48000)
         assert len(attempts) == 2
         retried, second_key, second_receipt = attempts[-1]
         assert (retried, second_key) == (event, retry_key)
@@ -124,9 +126,9 @@ def exercise(playwright, fixture, profile, chromium, proxy):
     with launch() as browser:
         page = browser.pages[0]
         go(page, "/sync")
-        see(page, "Synced")
-        click(page, "Sync now")
-        see(page, "Synced")
+        see(page, labels["synced"])
+        click(page, labels["syncNow"])
+        see(page, labels["synced"])
         assert len(attempts) == 2
         verify(engine, retry_key)
         print("Lost receipt safely replayed. Seven units counted once across two restarts.")

@@ -10,12 +10,13 @@ import httpx
 
 def main():
     p = argparse.ArgumentParser(
-        description="Creates one visible staging draft, transcribes your WAV, checks the configured LLM and synthesizes a short confirmation."
+        description="Uploads a test recording, previews the extracted facts without creating an order, and synthesizes a short confirmation."
     )
     p.add_argument("origin")
     p.add_argument("recording", type=Path)
     p.add_argument("--language", choices=["ml", "hi", "en"], required=True)
-    p.add_argument("--title", required=True)
+    p.add_argument("--title", help="Use only to keep a visible staging draft after transcription.")
+    p.add_argument("--expected-date", help="Optional expected delivery day in YYYY-MM-DD format.")
     p.add_argument("--expected-quantity", type=int, required=True)
     p.add_argument("--expected-price-paise", type=int, required=True)
     p.add_argument("--spoken-text", required=True)
@@ -56,19 +57,26 @@ def main():
         heard = command("/speech/transcribe", {"language": args.language, "media_id": media["id"]})
         if heard.get("provider") != "sarvam" or not heard.get("transcript"):
             raise SystemExit("No Sarvam transcript.")
-        draft = command(
-            "/orders", {"title": args.title, "source": heard["transcript"], "media_id": media["id"]}
-        )
-        extracted = command(
-            "/orders/" + draft["id"] + "/extract",
-            {"expected_version": draft["version"], "language": args.language},
-        )
+        if args.title:
+            draft = command(
+                "/orders", {"title": args.title, "source": heard["transcript"], "media_id": media["id"]}
+            )
+            extracted = command(
+                "/orders/" + draft["id"] + "/extract",
+                {"expected_version": draft["version"], "language": args.language},
+            )
+        else:
+            extracted = command(
+                "/orders/intake/preview", {"source": heard["transcript"], "language": args.language}
+            )
         if extracted.get("provider") != "configured_llm" or (
             extracted.get("quantity"),
             extracted.get("unit_price_paise"),
-        ) != (args.expected_quantity, args.expected_price_paise):
+        ) != (args.expected_quantity, args.expected_price_paise) or (
+            args.expected_date and extracted.get("due") != args.expected_date
+        ) or extracted.get("requires_confirmation") is not True:
             raise SystemExit(
-                "The structured draft differs from the known recording. Review it manually in staging."
+                "The extracted fields differ from the known recording or require a review of the approval flag."
             )
         response = command("/speech/speak", {"language": args.language, "text": args.spoken_text})
         audio = base64.b64decode(response["audio"], validate=True)
@@ -76,7 +84,7 @@ def main():
             raise SystemExit("Expected a genuine WAV from Sarvam.")
         with args.audio_output.open("xb") as out:
             out.write(audio)
-        print("Real-provider requests succeeded for staging draft", draft["id"])
+        print("Real-provider requests succeeded.", "Draft saved." if args.title else "No order created.")
         print(
             "Listen to the private output and have a native speaker verify the transcript, corrections and meaning."
         )

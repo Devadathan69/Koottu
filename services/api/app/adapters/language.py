@@ -95,7 +95,10 @@ def sarvam(path, **kwargs):
             **kwargs,
         )
         response.raise_for_status()
-        return response.json()
+        body = response.json()
+        if not isinstance(body, dict):
+            raise ValueError("Invalid speech response")
+        return body
     except (ValueError, httpx.HTTPError):
         fail(503, "speech_unavailable_use_text")
 
@@ -116,15 +119,18 @@ def transcribe(raw, mime, language):
 
 
 def speak(text, language):
-    data = {"text": text, "language_code": LOCALES[language]}
+    data = {"text": text, "language_code": LOCALES[language], "output_audio_codec": "wav"}
     if os.getenv("SARVAM_TTS_MODEL"):
         data["model"] = os.environ["SARVAM_TTS_MODEL"]
     if os.getenv("SARVAM_TTS_VOICE"):
         data["speaker"] = os.environ["SARVAM_TTS_VOICE"]
     try:
         value = sarvam("text-to-speech", json=data)["audios"][0]
-        if not base64.b64decode(value, validate=True):
-            raise ValueError("empty audio")
+        audio = base64.b64decode(value, validate=True)
+        # The client advertises WAV. Treat malformed or empty responses as a
+        # provider outage so the device can read the same text aloud instead.
+        if len(audio) <= 44 or audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
+            raise ValueError("Expected WAV audio")
         return value
     except (KeyError, ValueError, IndexError, TypeError):
         fail(503, "speech_unavailable_use_text")

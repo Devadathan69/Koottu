@@ -22,6 +22,8 @@ if (releaseRequested && !offlineSigning && listOf(signingPath,System.getenv("KOO
     throw GradleException("A release requires the owner signing configuration. See docs/FIELD_DEPLOYMENT.md.")
 }
 android {
+    // AGP 9 disables generated values unless explicitly enabled.
+    buildFeatures { resValues = true }
     signingConfigs {
         if (!signingPath.isNullOrBlank()) create("field") {
             storeFile = file(signingPath)
