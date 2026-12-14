@@ -105,7 +105,7 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
       Row(
         children: [
           if (a['spec']['unit'] == 'bag')
-            Image.asset('assets/bag.webp', width: 62, height: 75)
+            Image.asset('assets/bag_v2.png', width: 62, height: 75)
           else
             const Icon(Icons.inventory_2_outlined, size: 43),
           const SizedBox(width: 14),

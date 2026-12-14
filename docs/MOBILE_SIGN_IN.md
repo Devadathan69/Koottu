@@ -9,12 +9,13 @@ available. Developer demo mode never sends SMS.
 
 ## Accounts
 
-- **Already a Koottu user** — sign in by email first. Open Settings → Link
-  mobile number. Enter your own Indian mobile number and verify the SMS. After
-  signing out, select Mobile and use that number. Your existing user ID, work
-  and roles stay together. Koottu never merges accounts by name or number.
-- **New user** — choose a role and enter a 10-digit Indian mobile number or
-  the same number with +91. Enter the latest six-digit SMS code, including
+- **Already using email** - choose **Use email instead** and sign in. Open
+  Settings → Link mobile number and verify your number by SMS. Next time,
+  sign in with that number to keep your existing user ID, work and roles.
+  Koottu never merges accounts by name or number.
+- **New user** - choose a role. Where SMS is enabled, the mobile field
+  opens with +91 already shown. Enter your 10 digits or paste the full
+  Indian number. Enter the latest six-digit SMS code, including
   leading zeros. Complete the consent screen. Opening an invitation still
   requires an explicit acceptance by its verified recipient.
 - **If a number is already in use** — keep using email and contact the pilot

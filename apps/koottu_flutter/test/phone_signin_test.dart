@@ -119,6 +119,46 @@ Future<void> _tap(WidgetTester t, String label, {bool twice = false}) async {
 }
 
 void main() {
+  for (final role in ['leader', 'member', 'operator', 'buyer']) {
+    testWidgets('$role starts with one +91 prefix and a secondary email path', (
+      t,
+    ) async {
+      final session = _SignInSession();
+      await _open(t, session, path: '/sign-in/$role');
+      expect(find.text('+91'), findsOneWidget);
+      expect(find.text('10-digit number'), findsOneWidget);
+      expect(find.text('Email address'), findsNothing);
+      expect(find.text('Use a password'), findsNothing);
+      expect(find.text('Recover account'), findsNothing);
+      expect(
+        t.getCenter(find.text('Send SMS code')).dy,
+        lessThan(t.getCenter(find.text('Use email instead')).dy),
+      );
+      await t.enterText(find.byKey(_input), '+91 98765 43210');
+      expect(
+        t.widget<TextField>(find.byKey(_input)).controller!.text,
+        '9876543210',
+      );
+      await _tap(t, 'Use email instead');
+      expect(find.byKey(_input), findsNothing);
+      expect(find.text('Email address'), findsOneWidget);
+      expect(find.text('Use a password'), findsOneWidget);
+      expect(find.text('Recover account'), findsOneWidget);
+      await _tap(t, 'Use mobile number');
+      expect(find.text('9876543210'), findsOneWidget);
+      expect(session.requests, isEmpty);
+      await _tap(t, 'Send SMS code');
+      expect(session.requests, [(_mobile, false)]);
+      await t.enterText(find.byKey(_pin), '111111');
+      await _tap(t, 'Use email instead');
+      await _tap(t, 'Use mobile number');
+      expect(t.widget<TextField>(find.byKey(_pin)).controller!.text, isEmpty);
+      expect(find.textContaining('Resend in'), findsOneWidget);
+      expect(session.requests, hasLength(1));
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'SMS locks a masked target and resumes an invite after consent only',
     (t) async {
@@ -224,7 +264,7 @@ void main() {
       expect(find.text('9876543210'), findsOneWidget);
       await _tap(t, 'Send SMS code');
       expect(session.requests, hasLength(1));
-      await _tap(t, 'Email');
+      await _tap(t, 'Use email instead');
       expect(find.textContaining('SMS is unavailable'), findsNothing);
       session.failure = null;
       await t.enterText(find.byType(TextField), _mobile);
@@ -239,13 +279,29 @@ void main() {
     },
   );
 
+  testWidgets('An email challenge survives SMS becoming available', (t) async {
+    final session = _SignInSession(sms: false)..hold = Completer<void>();
+    await _open(t, session);
+    await t.enterText(find.byType(TextField), 'user@example.org');
+    await _tap(t, 'Send code');
+    session.phoneEnabled = true;
+    session.hold!.complete();
+    await t.pumpAndSettle();
+    expect(find.byKey(_input), findsNothing);
+    expect(find.text('Use mobile number'), findsOneWidget);
+    await t.enterText(find.byType(TextField).last, '042021');
+    await _tap(t, 'Verify code');
+    expect(session.attempts.single, ('user@example.org', '042021', null));
+  });
+
   testWidgets('Disabled SMS keeps email, password and recovery available', (
     t,
   ) async {
     final session = _SignInSession(sms: false);
     await _open(t, session);
     expect(find.byKey(_input), findsNothing);
-    expect(find.text('Mobile'), findsNothing);
+    expect(find.text('+91'), findsNothing);
+    expect(find.text('Use mobile number'), findsNothing);
     await _tap(t, 'Use a password');
     await t.enterText(find.byType(TextField).first, 'user@example.org');
     await t.enterText(find.byType(TextField).last, 'test-only');
@@ -276,8 +332,10 @@ void main() {
       await t.enterText(find.byKey(_input), '9876543210');
       await _tap(t, strings['sendSmsCode']);
       expect(find.text(strings['sms_rate_limit']), findsOneWidget);
-      await _tap(t, strings['signinEmail']);
+      await _tap(t, strings['useEmailInstead']);
       expect(find.text(strings['email']), findsOneWidget);
+      await _tap(t, strings['useMobileNumber']);
+      expect(find.text('+91'), findsOneWidget);
       expect(t.takeException(), isNull);
     });
   }

@@ -94,8 +94,7 @@ GoRouter routes(Session s) => GoRouter(
   routes: [
     GoRoute(
       path: '/loading',
-      builder: (_, _) =>
-          const Scaffold(body: Center(child: CircularProgressIndicator())),
+      builder: (_, _) => const WelcomeLoading(),
     ),
     GoRoute(path: '/', builder: (_, _) => const Welcome()),
     GoRoute(

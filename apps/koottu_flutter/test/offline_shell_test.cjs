@@ -26,7 +26,8 @@ test('the offline shell caches only public files and survives disconnection', as
     self: {location:{href:origin+'koottu-offline.js?v=qa'},registration:{scope:origin},
       addEventListener(type, apply){ handlers[type]=apply; }, skipWaiting(){}},
     caches:{open:async()=>cache},
-    fetch:async request=>{
+    fetch:async (request, options)=>{
+      if(request.url.endsWith('main.dart.js')) assert.equal(options.cache, 'no-cache');
       if(unavailable) throw new Error('offline');
       return new Response('fresh shell');
     },
@@ -45,8 +46,13 @@ test('the offline shell caches only public files and survives disconnection', as
   assert.equal(serve('v1/review/private-token'),undefined);
   assert.equal(serve('assets/private',{Authorization:'Bearer test'}),undefined);
   assert.equal(await (await serve('index.html')).text(),'fresh shell');
+  assert.equal(await (await serve('main.dart.js')).text(),'fresh shell');
   unavailable=true;
   assert.equal(await (await serve('index.html')).text(),'fresh shell');
+  assert.equal(await (await serve('main.dart.js')).text(),'fresh shell');
+  for (const filename of ['welcome_v2.png','assisted_v2.png','bag_v2.png','landscape_v2.png','mark.webp']) {
+    assert.ok((await (await serve('assets/assets/'+filename)).arrayBuffer()).byteLength > 0);
+  }
   assert.ok((await (await serve('sqlite3.wasm')).arrayBuffer()).byteLength > 700000);
 });
 

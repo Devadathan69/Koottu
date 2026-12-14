@@ -5,7 +5,8 @@ const staticFiles = [
   './', 'index.html', 'flutter_bootstrap.js', 'main.dart.js', 'device_voice.js',
   'manifest.json', 'drift_worker.js', 'sqlite3.wasm',
   'assets/FontManifest.json', 'assets/AssetManifest.bin.json', 'assets/fonts/MaterialIcons-Regular.otf',
-  ...['welcome','assisted','bag','mark','landscape'].map(name => 'assets/assets/'+name+'.webp'),
+  'assets/assets/mark.webp',
+  ...['welcome','assisted','bag','landscape'].map(name => 'assets/assets/'+name+'_v2.png'),
   ...['NotoSans-Regular','NotoSans-Bold','NotoSansMalayalam','NotoSansDevanagari'].map(name => 'assets/assets/fonts/'+name+'.ttf'),
   ...['en','ml','hi'].map(code => 'assets/lib/l10n/app_'+code+'.arb'),
   ...['', 'chromium/'].flatMap(dir => ['canvaskit.js', 'canvaskit.wasm'].map(file => 'canvaskit/'+dir+file))
@@ -28,7 +29,8 @@ self.addEventListener('fetch', event => {
     const refresh = ['', 'index.html', 'flutter_bootstrap.js', 'main.dart.js'].includes(file);
     if (cached && !refresh) return cached;
     let response;
-    try { response = await fetch(request); } catch (error) { if (cached) return cached; throw error; }
+    try { response = await fetch(request, refresh ? { cache: 'no-cache' } : undefined); }
+    catch (error) { if (cached) return cached; throw error; }
     if (!response.ok && cached) return cached;
     if (response.ok) await cache.put(key, response.clone());
     return response;

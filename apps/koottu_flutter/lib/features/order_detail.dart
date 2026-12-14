@@ -883,7 +883,7 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
               Row(
                 children: [
                   if (f['unit'] == 'bag')
-                    Image.asset('assets/bag.webp', width: 62, height: 77)
+                    Image.asset('assets/bag_v2.png', width: 62, height: 77)
                   else
                     const Icon(Icons.inventory_2_outlined, size: 43),
                   const SizedBox(width: 14),

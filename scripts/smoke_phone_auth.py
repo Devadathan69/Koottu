@@ -18,7 +18,7 @@ from playwright.sync_api import expect, sync_playwright
 from pytest import MonkeyPatch
 from sqlalchemy.orm import Session
 
-from scripts.smoke_guided_intake import BrowserFixture, click, fill, go, ready, see
+from scripts.smoke_guided_intake import BrowserFixture, click, fill, go, ready, see, typer
 from services.api.app import db, security
 from services.api.app.main import create_app
 from services.api.app.settings import Settings
@@ -229,9 +229,16 @@ def check(browser, fixture, auth, width, group, channel, *, returning=False):
             click(page, "Verify your identity")
         else:
             go(page, "/sign-in/leader")
+        see(page, "Mobile number")
+        see(page, "+91")
         if sms:
-            see(page, "Mobile number")
-            fill(page, mobile if invitee else LINKED)
+            if invitee:
+                fill(page, mobile)
+            else:
+                # Pasting a full +91 number leaves only its local digits in the field.
+                number = typer(page)
+                number.fill(LINKED)
+                expect(number).to_have_value(LINKED[3:])
             click(page, "Send SMS code")
             see(page, "Enter the SMS code sent to")
         if invitee:
@@ -243,7 +250,7 @@ def check(browser, fixture, auth, width, group, channel, *, returning=False):
             with Session(client.app.state.engine) as session:
                 assert not db.one(session, db.profiles, id=uid)
         elif not sms:
-            click(page, "Email")
+            click(page, "Use email instead")
             see(page, "Email address")
             fill(page, EMAIL)
             click(page, "Send code")

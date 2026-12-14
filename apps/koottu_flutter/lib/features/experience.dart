@@ -424,7 +424,6 @@ class _CapabilityCardState extends ConsumerState<CapabilityCard> {
     final data = card;
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: KoottuColors.blue,
         automaticallyImplyLeading: false,
         title: const Text('Koottu'),
       ),

@@ -74,7 +74,7 @@ class _BuyerState extends ConsumerState<Buyer> with ApiActions {
               children: [
                 if (f['unit'] == 'bag')
                   Image.asset(
-                    'assets/bag.webp',
+                    'assets/bag_v2.png',
                     width: 59,
                     height: 72,
                     excludeFromSemantics: true,
@@ -353,7 +353,7 @@ class _AssistState extends ConsumerState<AssistedPage> with ApiActions {
       StackList([
         ...feedback,
         if (!widget.consent) ...[
-          Image.asset('assets/assisted.webp', height: 160, fit: BoxFit.contain),
+          Image.asset('assets/assisted_v2.png', height: 160, fit: BoxFit.contain),
           heading(c, 'assistedMode'),
           Text(t('assistIntro')),
           Panel(
