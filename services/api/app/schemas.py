@@ -28,6 +28,8 @@ PosMoney = Annotated[int, Field(strict=True, gt=0, le=10**12)]
 Locale = Literal["en", "ml", "hi"]
 Op = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 BusinessType = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+IntakeBusiness = Literal["food", "bags", "other"]
+ClockTime = Annotated[str, StringConstraints(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
 
 
 class Body(BaseModel):
@@ -96,12 +98,6 @@ class Policy(Body):
     negative_surplus: Literal["hold_for_review"] = "hold_for_review"
 
 
-class Draft(Body):
-    title: Text
-    source: str = Field(default="", max_length=12000)
-    media_id: str | None = None
-
-
 class EditDraft(Version):
     title: Text
     source: str = Field(max_length=12000)
@@ -131,6 +127,67 @@ class Fields(Body):
 class Confirm(Version):
     fields: Fields
     critical_fields_reviewed: Literal[True]
+
+
+class GuidedAnswers(Body):
+    buyer_name: Text | None = None
+    buyer_email: Contact | None = None
+    product: Text | None = None
+    quantity: Qty | None = None
+    unit: Text | None = None
+    price_paise: PosMoney | None = None
+    price_basis: Literal["unit", "total"] | None = None
+    price_status: Literal["quoted", "agreed"] | None = None
+    due: date | None = None
+    advance_paise: Money | None = None
+    payment_terms: Text | None = None
+    delivery_method: Literal["delivery", "pickup"] | None = None
+    due_time: ClockTime | None = None
+    packaging: Text | None = None
+    dietary_notes: Text | None = None
+    material: Text | None = None
+    dimensions: Text | None = None
+    finish: Text | None = None
+    criteria: Text | None = None
+    sample_required: Annotated[bool, Field(strict=True)] | None = None
+
+
+class GuidedTurn(Body):
+    business_type: IntakeBusiness
+    question: Annotated[str, StringConstraints(pattern=r"^[a-z_]{1,24}$")]
+    reply: Annotated[str, StringConstraints(min_length=1, max_length=1600)]
+    answers: GuidedAnswers = Field(default_factory=GuidedAnswers)
+    language: Locale = "en"
+
+
+class GuidedReview(Body):
+    business_type: IntakeBusiness
+    answers: GuidedAnswers
+
+
+class ReviewedIntake(Body):
+    critical_fields_reviewed: Literal[True]
+    fields: Fields | None = None
+    guided: GuidedReview | None = None
+
+    @model_validator(mode="after")
+    def one_specification(self):
+        if (self.fields is None) == (self.guided is None):
+            raise ValueError("Submit one reviewed specification.")
+        return self
+
+
+class Draft(Body):
+    title: Text
+    source: str = Field(default="", max_length=12000)
+    media_id: str | None = None
+    # Older clients can replay the original draft command with its original fingerprint.
+    reviewed: ReviewedIntake | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class IntakePreview(Body):
+    source: Annotated[str, StringConstraints(min_length=1, max_length=12000)]
+    language: Locale = "en"
 
 
 class Line(Body):
@@ -303,6 +360,7 @@ class Resolve(Body):
 
 
 class Payment(Version):
+    paid_on: date | None = Field(default=None, exclude_if=lambda value: value is None)
     direction: Literal["buyer_receipt", "member_payment"]
     member_id: str | None = None
     amount_paise: PosMoney
@@ -313,6 +371,8 @@ class Payment(Version):
 
     @model_validator(mode="after")
     def evidence_check(self):
+        if self.paid_on and self.member_id and not self.reviewed:
+            raise ValueError("Review the dated worker payment before recording it.")
         if self.status == "confirmed" and (not self.reviewed or not self.evidence):
             raise ValueError("A confirmed payment requires reviewed evidence.")
         if (self.direction == "member_payment") != bool(self.member_id):

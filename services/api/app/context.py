@@ -17,20 +17,24 @@ api = APIRouter(prefix="/v1")
 
 
 class Context:
-    def __init__(self, request, db, write=False):
+    def __init__(self, request, db, write=False, *, read_only=False):
         self.req, self.db = request, db
         self.settings = request.app.state.settings
         self.claims = actor(request)
         self.user = self.claims["sub"]
-        self.email = (self.claims.get("email") or self.claims.get("phone") or "").lower()
+        # A phone-only user chooses a display name on the consent screen. Never copy
+        # a private phone number into an email field or a name shown to other people.
+        self.email = (self.claims.get("email") or "").lower()
         self.params = request.path_params
-        if db.get_bind().dialect.name == "postgresql":
+        if not read_only and db.get_bind().dialect.name == "postgresql":
             user_lock = int.from_bytes(
                 hashlib.sha256(("identity/" + self.user).encode()).digest()[:8], "big", signed=True
             )
             db.execute(sa.text("select pg_advisory_xact_lock(:key)"), {"key": user_lock})
         self.profile = d.one(db, d.profiles, id=self.user)
         if not self.profile:
+            if read_only:
+                fail(403, "role_forbidden")
             d.insert(
                 db,
                 d.profiles,
@@ -72,6 +76,22 @@ class Context:
 
     def require(self, *roles):
         if self.role not in roles:
+            fail(403, "role_forbidden")
+
+    def group_snapshot(self):
+        """Keep multi-query statements consistent with money writes and role changes."""
+        if self.db.get_bind().dialect.name == "sqlite":
+            # The SQLite driver doesn't automatically start a transaction on SELECT.
+            if not self.db.connection().connection.driver_connection.in_transaction:
+                self.db.execute(sa.text("BEGIN"))
+        else:
+            self.db.execute(
+                sa.select(d.groups.c.id).filter_by(id=self.group).with_for_update(read=True)
+            )
+        if not d.one(
+            self.db, d.memberships, group_id=self.group, user_id=self.user,
+            role=self.role, status="active",
+        ):
             fail(403, "role_forbidden")
 
     def row(self, tab, key, **filters):
@@ -161,14 +181,14 @@ class Context:
         return event
 
 
-def register(method, path, schema=None, roles=()):
+def register(method, path, schema=None, roles=(), *, read_only=False):
     def decorate(handler):
         def endpoint(request, **kwargs):
             body = kwargs.get("body")
-            write = method != "GET"
+            write = method != "GET" and not read_only
             with Session(request.app.state.engine) as db, db.begin():
                 d.start(db, write)
-                c = Context(request, db, write)
+                c = Context(request, db, write, read_only=read_only)
                 if roles:
                     c.require(*roles)
                 principal = (
@@ -254,5 +274,5 @@ def get(path, *roles):
     return register("GET", path, roles=roles)
 
 
-def post(path, schema, *roles):
-    return register("POST", path, schema, roles)
+def post(path, schema, *roles, read_only=False):
+    return register("POST", path, schema, roles, read_only=read_only)

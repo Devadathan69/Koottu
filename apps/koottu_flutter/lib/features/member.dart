@@ -171,6 +171,13 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
         ReadAloud(speech, label: 'hearAccount'),
         if (detail) ...[
           const Divider(),
+          linkCard(
+            context,
+            t('paymentHistory'),
+            '',
+            Icons.payments_outlined,
+            () => context.push('/member/payouts'),
+          ),
           ActionButton(
             'askAgent',
             Icons.mic_none,
@@ -186,7 +193,7 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
             ListTile(
               title: Text('${money(p['amount_paise'])} · ${t(p['status'])}'),
               subtitle: Text(t(p['method'] ?? 'paymentMethod')),
-              trailing: ['confirmed', 'failed'].contains(p['status'])
+              trailing: !canReviewPayment(p)
                   ? null
                   : TextButton(
                       onPressed: () =>
@@ -240,6 +247,7 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
         : tab == 'support'
         ? StackList([
             for (final e in [
+              ('workProfile', '/member/profile'),
               ('assistance', '/consent'),
               ('settings', '/settings'),
               ('sync', '/sync'),
@@ -249,6 +257,14 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
         : Load(
             '/me/work',
             (v) => StackList([
+              if (tab == 'work')
+                linkCard(
+                  c,
+                  t('workProfile'),
+                  '',
+                  Icons.badge_outlined,
+                  () => c.push('/member/profile'),
+                ),
               if (tab == 'home')
                 Panel(
                   StackList([

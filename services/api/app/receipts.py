@@ -20,7 +20,7 @@ def cipher(settings):
 
 def seal(settings, result):
     nested = result.get("result", {})
-    if any(k in data for data in (result, nested) for k in ("token", "invite")):
+    if any(k in data for data in (result, nested) for k in ("token", "invite", "url")):
         return {"sealed": cipher(settings).encrypt(json.dumps(result).encode()).decode()}
     return result
 

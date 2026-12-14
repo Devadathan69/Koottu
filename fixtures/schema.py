@@ -19,7 +19,13 @@ def prepare(engine):
         },
         "samples": {"observations": "JSON NOT NULL DEFAULT '{}'"},
         "quotes": {"created_at": "DATETIME"},
-        "payments": {k: "TEXT" for k in ("method", "reported_by", "verified_by")},
+        "entitlement_lines": {"recognized_at": "DATETIME", "category": "TEXT"},
+        "payments": {
+            **{k: "TEXT" for k in ("method", "reported_by", "verified_by", "paid_on")},
+            "confirmed_at": "DATETIME",
+            "reversed_at": "DATETIME",
+            "reference_hash": "TEXT",
+        },
         "assignments": {"batch_id": "TEXT REFERENCES batches(id)"},
         "outbox": {"delivery": "JSON NOT NULL DEFAULT '{}'", "first_submitted_at": "DATETIME"},
         "privacy_requests": {
@@ -44,7 +50,7 @@ def prepare(engine):
                 if col not in columns:
                     connection.exec_driver_sql(f"ALTER TABLE {name} ADD COLUMN {col} {definition}")
         d.meta.create_all(connection)
-        for index in d.invites.indexes:
+        for index in d.invites.indexes | d.payments.indexes:
             index.create(connection, checkfirst=True)
         connection.exec_driver_sql(
             "UPDATE quotes SET created_at=CURRENT_TIMESTAMP WHERE created_at IS NULL"

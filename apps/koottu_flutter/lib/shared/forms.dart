@@ -265,7 +265,17 @@ mixin ApiActions<T extends StatefulWidget> on State<T> {
   ];
 }
 
+bool canReviewPayment(Json payment) =>
+    payment['method'] != 'sandbox' &&
+    const {
+      'proposed',
+      'approved',
+      'initiated',
+      'unknown',
+    }.contains(payment['status']);
+
 Future<void> reviewPayment(BuildContext c, Session api, Json payment) async {
+  final generation = api.generation;
   final own = payment['member_id'] == api.person;
   final f = await edit(c, 'reviewEvidence', [
     Input(
@@ -289,6 +299,7 @@ Future<void> reviewPayment(BuildContext c, Session api, Json payment) async {
   if (!await confirmDialog(c, 'reviewEvidence', tr(c, 'reviewEvidenceHint'))) {
     return;
   }
+  if (!c.mounted || generation != api.generation) return;
   await api.request(
     'POST',
     '/payments/${payment['id']}/record-evidence',

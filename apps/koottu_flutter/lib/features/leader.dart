@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/language.dart';
+import '../core/phone.dart';
 import '../core/session.dart';
 import '../core/theme.dart';
 import '../shared/forms.dart';
@@ -48,6 +49,13 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
       ),
     ], submit: 'createInvitation');
     if (invitation == null || !c.mounted) return;
+    final recipient = invitation['email'] as String;
+    if (phoneEnabled && !recipient.contains('@')) {
+      if (invitation['delivery'] != 'whatsapp') {
+        throw const ApiIssue('invite_email_required', 422);
+      }
+      invitation['email'] = normalizeMobile(recipient);
+    }
 
     final result = await api.request(
       'POST',
@@ -72,7 +80,7 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
     final message = '$text\n\n${result['url']}';
     final target = Uri.https(
       'wa.me',
-      contact.startsWith('+') ? '/${contact.substring(1)}' : '/',
+      !contact.contains('@') ? '/${contact.substring(1)}' : '/',
       {'text': message},
     );
     await showDialog<void>(
@@ -323,6 +331,15 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
                 ),
                 title: Text(m['name']),
                 subtitle: Text(tr(c, m['role'])),
+                trailing: m['role'] == 'member'
+                    ? Icon(
+                        Icons.chevron_right,
+                        semanticLabel: tr(c, 'workProfile'),
+                      )
+                    : null,
+                onTap: m['role'] == 'member'
+                    ? () => c.push('/leader/team/${m['id']}')
+                    : null,
               ),
             ),
           for (final invite in data['invites'] as List? ?? [])
@@ -403,6 +420,13 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
               );
             }),
           ),
+          linkCard(
+            c,
+            tr(c, 'groupCapabilities'),
+            tr(c, 'groupShareHint'),
+            Icons.share_outlined,
+            () => c.push('/leader/capabilities'),
+          ),
           ...feedback,
         ]),
         epoch: epoch,
@@ -410,6 +434,8 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
     } else if (tab == 'more') {
       content = StackList([
         for (final e in [
+          ('fyReport', '/leader/finance', Icons.account_balance_outlined),
+          ('workerPayouts', '/leader/payouts', Icons.payments_outlined),
           ('inbox', '/inbox', Icons.inbox_outlined),
           ('settings', '/settings', Icons.settings_outlined),
           ('sync', '/sync', Icons.sync),

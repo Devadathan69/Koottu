@@ -44,7 +44,12 @@ def persist(config, row, raw):
                 output.flush()
                 os.fsync(output.fileno())
             try:
-                os.link(tmp, p)
+                # Windows rename is atomic and fails if the destination already exists.
+                # Some local demo volumes disallow hard links.
+                if os.name == "nt":
+                    os.rename(tmp, p)
+                else:
+                    os.link(tmp, p)
             except FileExistsError:
                 if p.read_bytes() != raw:
                     fail(409, "media_already_exists")

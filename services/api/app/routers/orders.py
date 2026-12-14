@@ -5,6 +5,7 @@ import sqlalchemy as sa
 from .. import db as d, schemas as s
 from ..adapters import language
 from ..context import get, post, register
+from ..domain import experience, guided_intake
 from ..domain.engines import quote, feasibility
 from ..security import fail
 from ..domain.batches import lots, choose
@@ -26,7 +27,7 @@ def current_policy(c):
     return max(policies, key=lambda x: x["revision"])
 
 
-def create_draft(c, b):
+def create_draft(c, b, intake=None):
     if b.media_id:
         c.local(d.media, b.media_id, owner_id=c.user)
     oid = d.insert(
@@ -36,7 +37,7 @@ def create_draft(c, b):
         title=b.title,
         source=b.source,
         status="draft",
-        draft={"media_id": b.media_id},
+        draft={"media_id": b.media_id, **({"intake": intake} if intake else {})},
     )
     c.emit(c.group, oid, "order_drafted")
     return {"id": oid, "version": 1}
@@ -44,7 +45,24 @@ def create_draft(c, b):
 
 @post("/orders", s.Draft, "leader")
 def new_order(c, b):
-    return create_draft(c, b)
+    if not b.reviewed:
+        return create_draft(c, b)
+    fields, intake = (
+        guided_intake.specification(b.reviewed.guided)
+        if b.reviewed.guided else (b.reviewed.fields, None)
+    )
+    draft = create_draft(c, b, intake)
+    return confirm_specification(c, c.order(oid=draft["id"]), fields)
+
+
+@post("/orders/intake/interpret", s.GuidedTurn, "leader", read_only=True)
+def interpret_intake(c, b):
+    return guided_intake.interpret(b)
+
+
+@post("/orders/intake/preview", s.IntakePreview, "leader", read_only=True)
+def preview_intake(c, b):
+    return language.extract(b.source, b.language, allow_local=c.settings.mode == "demo")
 
 
 @get("/orders", "leader")
@@ -95,6 +113,8 @@ def order_detail(c):
         "batch": latest(c, d.batches, o),
     }
     result["batches"] = lots(c, o) if o["revision"] else []
+    if o["revision"]:
+        result["experience"] = stage_experience(c, o)
     for key, t in (
         ("assignments", d.assignments),
         ("samples", d.samples),
@@ -148,11 +168,15 @@ def confirm(c, b):
     o = c.order(b.expected_version)
     if o["revision"]:
         fail(409, "confirmed_spec_requires_change")
-    fields = b.fields.model_dump(mode="json")
+    return confirm_specification(c, o, b.fields)
+
+
+def confirm_specification(c, o, reviewed):
+    fields = reviewed.model_dump(mode="json")
     template = group_process(c)
     if "bottleneck" in template:
         fields.update(production_steps=template["steps"], bottleneck=template["bottleneck"])
-    buyer = d.one(c.db, d.buyers, group_id=c.group, email=b.fields.buyer_email)
+    buyer = d.one(c.db, d.buyers, group_id=c.group, email=reviewed.buyer_email)
     bid = (
         buyer["id"]
         if buyer
@@ -160,8 +184,8 @@ def confirm(c, b):
             c.db,
             d.buyers,
             group_id=c.group,
-            email=b.fields.buyer_email,
-            name=b.fields.buyer_name,
+            email=reviewed.buyer_email,
+            name=reviewed.buyer_name,
         )
     )
     d.insert(
@@ -173,7 +197,13 @@ def confirm(c, b):
         fields=fields,
         actor_id=c.user,
     )
+    intake = o["draft"].get("intake")
     for k in fields:
+        if intake and (
+            fields[k] in (None, "Not specified")
+            or k == "sample_required" and not intake["sample_decided"]
+        ):
+            continue
         d.insert(
             c.db,
             d.evidence,
@@ -190,7 +220,7 @@ def confirm(c, b):
         group_id=c.group,
         order_id=o["id"],
         revision=1,
-        quantity=b.fields.quantity,
+        quantity=reviewed.quantity,
         counts={},
     )
     c.emit(c.group, o["id"], "specification_confirmed", {"revision": 1})
@@ -271,7 +301,7 @@ def cost(c, b):
     return {**c.bump(o, status="quoted"), "quote_id": qid, **result}
 
 
-def capacity(c, o):
+def stage_capacity(c, o):
     fields = c.spec(o)["fields"]
     due = fields["due"]
     stage = limiting_stage(fields)
@@ -280,20 +310,44 @@ def capacity(c, o):
         for r in d.rows(c.db, d.availability, group_id=c.group, status="confirmed")
         if date.today().isoformat() <= r["day"] <= due and stage in r["skills"]
     ]
-    if not slots:
-        return None
     caps = {}
+    committed = {}
     for slot in slots:
         caps[slot["member_id"]] = caps.get(slot["member_id"], 0) + slot["capacity"]
     for a in d.rows(c.db, d.assignments, group_id=c.group, operation=stage, status="accepted"):
-        if a["order_id"] != o["id"] and a["member_id"] in caps and a["due"] <= due:
+        if a["order_id"] != o["id"] and a["due"] <= due:
             other = c.local(d.orders, a["order_id"])
             if other["status"] != "closed" and a["revision"] == other["revision"]:
                 finished = sum(
                     p["accepted"] for p in d.rows(c.db, d.progress, assignment_id=a["id"])
                 )
-                caps[a["member_id"]] -= max(0, a["quantity"] - finished)
-    return sum(max(0, v) for v in caps.values())
+                uid = a["member_id"]
+                committed[uid] = committed.get(uid, 0) + max(0, a["quantity"] - finished)
+    return stage, caps, committed
+
+
+def capacity(c, o):
+    _, caps, committed = stage_capacity(c, o)
+    if not caps:
+        return None
+    return sum(max(0, v - committed.get(uid, 0)) for uid, v in caps.items())
+
+
+def stage_experience(c, o):
+    stage, caps, committed = stage_capacity(c, o)
+    orders = {}
+    for row in experience.current(c.db, c.group):
+        if row["active"] and row["skill"] == stage:
+            orders.setdefault(row["member_id"], set()).add(row["order_id"])
+    workers = []
+    for m in d.rows(c.db, d.memberships, group_id=c.group, role="member", status="active"):
+        uid = m["user_id"]
+        workers.append({
+            "member_id": uid, "name": c.row(d.profiles, uid)["name"],
+            "available": caps.get(uid), "committed": committed.get(uid, 0),
+            "completed_orders": len(orders.get(uid, ())),
+        })
+    return {"skill": stage, "workers": workers}
 
 
 def plan_result(c, o, inputs):

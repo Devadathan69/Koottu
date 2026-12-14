@@ -6,6 +6,7 @@ import '../core/session.dart';
 import '../core/theme.dart';
 import '../shared/forms.dart';
 import '../shared/ui.dart';
+import 'mobile_challenge.dart';
 
 String landing(String role) => switch (role) {
   'leader' => '/leader/home',
@@ -263,10 +264,24 @@ class _SignInState extends ConsumerState<SignIn> with ApiActions {
     super.dispose();
   }
 
-  String mode = 'code';
-  bool sent = false;
+  String? selectedMode;
+  String? sentTo;
+  bool sendingSms = false;
   final otp = TextEditingController();
+
+  void switchMode(String option) {
+    if (busy || (ref.read(sessionProvider).phoneEnabled && sendingSms)) return;
+    setState(() {
+      selectedMode = option;
+      sentTo = null;
+      otp.clear();
+      pass.clear();
+      error = null;
+    });
+  }
+
   Future<void> afterLogin() async {
+    if (!mounted) return;
     final s = ref.read(sessionProvider);
     String destination = widget.next ?? landing(s.role);
     final membership = (s.me?['memberships'] as List? ?? []).where(
@@ -301,6 +316,13 @@ class _SignInState extends ConsumerState<SignIn> with ApiActions {
   Widget build(BuildContext c) {
     final session = ref.watch(sessionProvider);
     final demo = developerDemo && session.demo;
+    final phones = !demo && session.phoneEnabled;
+    final mode = selectedMode == 'mobile' && !phones
+        ? 'code'
+        : selectedMode ?? (phones ? 'mobile' : 'code');
+    final mobile = mode == 'mobile';
+    final sent = sentTo != null;
+    final locked = busy || (phones && sendingSms);
     return PageFrame(
       roleKeys[widget.role] ?? 'signIn',
       StackList([
@@ -309,120 +331,158 @@ class _SignInState extends ConsumerState<SignIn> with ApiActions {
         if (session.sessionExpired) Notice(tr(c, 'session_expired')),
         if (session.startupError != null)
           Notice(tr(c, session.startupError!), error: true),
-        TextField(
-          controller: mail,
-          keyboardType: TextInputType.emailAddress,
-          enabled: !sent,
-          decoration: InputDecoration(
-            labelText: tr(
-              c,
-              session.phoneEnabled && mode == 'code' ? 'emailPhone' : 'email',
-            ),
-          ),
-        ),
-        if (demo || mode == 'password' || (mode == 'recover' && sent))
-          TextField(
-            controller: pass,
-            obscureText: true,
-            decoration: InputDecoration(labelText: tr(c, 'password')),
-          ),
-        if (!demo && sent)
-          TextField(
-            controller: otp,
-            keyboardType: TextInputType.number,
-            autofillHints: const [AutofillHints.oneTimeCode],
-            decoration: InputDecoration(labelText: tr(c, 'verificationCode')),
-          ),
-        ...feedback,
-        if (!demo && sent) Text(tr(c, 'codeInstructions')),
-        ActionButton(
-          demo || mode == 'password'
-              ? 'signIn'
-              : sent
-              ? 'verifyCode'
-              : 'sendCode',
-          Icons.lock_outline,
-          busy
-              ? null
-              : () => act(() async {
-                  final contact = mail.text.trim();
-                  if (demo || mode == 'password') {
-                    await login(contact, pass.text);
-                    return;
-                  }
-                  if (!sent) {
-                    await session.sendCode(
-                      contact,
-                      recovery: mode == 'recover',
-                    );
-                    if (mounted) setState(() => sent = true);
-                    return;
-                  }
-                  await session.verifyCode(
-                    contact,
-                    otp.text,
-                    newPassword: mode == 'recover' ? pass.text : null,
-                  );
-                  await afterLogin();
-                }),
-        ),
-        if (!demo)
+        if (phones) ...[
           Wrap(
+            spacing: 10,
+            runSpacing: 4,
             children: [
-              for (final option in ['code', 'password', 'recover'])
-                if (option != mode || sent)
-                  TextButton(
-                    onPressed: busy
-                        ? null
-                        : () => setState(() {
-                            mode = option;
-                            sent = false;
-                            otp.clear();
-                            pass.clear();
-                          }),
-                    child: Text(
-                      tr(
-                        c,
-                        {
-                          'code': 'emailCode',
-                          'password': 'passwordLogin',
-                          'recover': 'recoverAccount',
-                        }[option]!,
-                      ),
-                    ),
-                  ),
+              ChoiceChip(
+                label: Text(tr(c, 'mobileCode')),
+                selected: mobile,
+                onSelected: locked
+                    ? null
+                    : (selected) {
+                        if (selected) switchMode('mobile');
+                      },
+              ),
+              ChoiceChip(
+                label: Text(tr(c, 'signinEmail')),
+                selected: !mobile,
+                onSelected: locked
+                    ? null
+                    : (selected) {
+                        if (selected) switchMode('code');
+                      },
+              ),
             ],
           ),
-        if (developerDemo && demo)
-          Panel(
-            StackList([
-              subheading(c, 'syntheticDemo'),
-              Text(tr(c, 'demoIdentity')),
-              for (final who in [
-                widget.role,
-                if (widget.role == 'member') 'asha',
-              ])
-                OutlinedButton(
-                  onPressed: busy
-                      ? null
-                      : () => act(
-                          () => login('$who@koottu.example', 'KoottuDemo26!'),
+          MobileChallenge(
+            active: mobile,
+            send: (contact) => session.sendCode(contact),
+            verify: (contact, code) async {
+              await session.verifyCode(contact, code);
+              await afterLogin();
+            },
+            onBusy: (value) => setState(() => sendingSms = value),
+          ),
+        ],
+        if (mobile)
+          Text(tr(c, 'linkPhoneHint'))
+        else ...[
+          TextField(
+            controller: mail,
+            keyboardType: TextInputType.emailAddress,
+            enabled: !sent && !locked,
+            autofillHints: const [AutofillHints.email],
+            decoration: InputDecoration(labelText: tr(c, 'email')),
+          ),
+          if (demo || mode == 'password' || (mode == 'recover' && sent))
+            TextField(
+              controller: pass,
+              obscureText: true,
+              enabled: !locked,
+              decoration: InputDecoration(labelText: tr(c, 'password')),
+            ),
+          if (!demo && sent)
+            TextField(
+              controller: otp,
+              enabled: !locked,
+              keyboardType: TextInputType.number,
+              autofillHints: const [AutofillHints.oneTimeCode],
+              decoration: InputDecoration(labelText: tr(c, 'verificationCode')),
+            ),
+          ...feedback,
+          if (!demo && sent) Text(tr(c, 'codeInstructions')),
+          ActionButton(
+            demo || mode == 'password'
+                ? 'signIn'
+                : sent
+                ? 'verifyCode'
+                : 'sendCode',
+            Icons.lock_outline,
+            locked
+                ? null
+                : () => act(() async {
+                    final contact = sentTo ?? mail.text.trim();
+                    if (!demo &&
+                        !RegExp(
+                          r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+                        ).hasMatch(contact)) {
+                      throw const ApiIssue('signinEmailInvalid', 422);
+                    }
+                    if (demo || mode == 'password') {
+                      await login(contact, pass.text);
+                      return;
+                    }
+                    if (!sent) {
+                      await session.sendCode(
+                        contact,
+                        recovery: mode == 'recover',
+                      );
+                      if (mounted) setState(() => sentTo = contact);
+                      return;
+                    }
+                    await session.verifyCode(
+                      contact,
+                      otp.text,
+                      newPassword: mode == 'recover' ? pass.text : null,
+                    );
+                    await afterLogin();
+                  }),
+          ),
+          if (!demo)
+            Wrap(
+              children: [
+                for (final option in ['code', 'password', 'recover'])
+                  if (option != mode || sent)
+                    TextButton(
+                      onPressed: locked ? null : () => switchMode(option),
+                      child: Text(
+                        tr(
+                          c,
+                          {
+                            'code': 'emailCode',
+                            'password': 'passwordLogin',
+                            'recover': 'recoverAccount',
+                          }[option]!,
                         ),
-                  child: Text(
-                    '${tr(c, "useDemo")} · ${{'leader': 'Meera', 'member': 'Rekha', 'asha': 'Asha', 'buyer': 'Anita', 'operator': 'Leela'}[who]}',
+                      ),
+                    ),
+              ],
+            ),
+          if (developerDemo && demo)
+            Panel(
+              StackList([
+                subheading(c, 'syntheticDemo'),
+                Text(tr(c, 'demoIdentity')),
+                for (final who in [
+                  widget.role,
+                  if (widget.role == 'member') 'asha',
+                ])
+                  OutlinedButton(
+                    onPressed: busy
+                        ? null
+                        : () => act(
+                            () => login('$who@koottu.example', 'KoottuDemo26!'),
+                          ),
+                    child: Text(
+                      '${tr(c, "useDemo")} · ${{'leader': 'Meera', 'member': 'Rekha', 'asha': 'Asha', 'buyer': 'Anita', 'operator': 'Leela'}[who]}',
+                    ),
                   ),
-                ),
-            ]),
-            color: KoottuColors.leaf,
-          ),
-        if (!demo)
-          OutlinedButton.icon(
-            onPressed: () => act(() async {
-              await ref.read(sessionProvider).start();
-            }),
-            icon: const Icon(Icons.refresh),
-            label: Text(tr(c, 'retry')),
-          ),
+              ]),
+              color: KoottuColors.leaf,
+            ),
+          if (!demo)
+            OutlinedButton.icon(
+              onPressed: locked
+                  ? null
+                  : () => act(() async {
+                      await ref.read(sessionProvider).start();
+                    }),
+              icon: const Icon(Icons.refresh),
+              label: Text(tr(c, 'retry')),
+            ),
+        ],
       ]),
       color: roleColors[widget.role] ?? KoottuColors.green,
     );

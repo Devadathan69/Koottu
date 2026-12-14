@@ -10,6 +10,7 @@ import '../core/session.dart';
 import '../core/theme.dart';
 import '../shared/forms.dart';
 import '../shared/ui.dart';
+import 'experience.dart';
 
 class OrderDetail extends ConsumerStatefulWidget {
   final String id, section;
@@ -334,6 +335,8 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
               ? KoottuColors.leaf
               : KoottuColors.honey,
         ),
+      if (o['experience'] case final Json experience)
+        ExperienceCapacity(experience),
       if (q != null)
         button(
           'checkPlan',
@@ -479,20 +482,25 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
       Panel(
         figure(
           context,
-          '${t(p['direction'])} · ${t(p['status'])}',
-          money(p['amount_paise']),
+          [
+            if (p['method'] == 'sandbox') t('sandbox'),
+            t(p['direction']),
+            t(p['status']),
+          ].join(' · '),
+          money(p['amount_paise'], api.language),
         ),
       ),
     for (final payment in o['payments'])
-      if (!['confirmed', 'failed'].contains(payment['status']))
+      if (canReviewPayment(payment))
         button(
           'reviewEvidence',
           Icons.fact_check_outlined,
           () => reviewPayment(context, api, payment),
         ),
     button('recordPayment', Icons.receipt_long_outlined, () async {
+      final generation = api.generation;
       final team = await api.read('/team');
-      if (!mounted) return;
+      if (!mounted || api.generation != generation) return;
       final f = await edit(context, 'recordPayment', [
         Input(
           'direction',
@@ -534,17 +542,36 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
               k: t(k),
           },
         ),
-        const Input('evidence', 'evidence', required: false),
+        const Input('paid_on', 'paymentDate', kind: 'date', required: false),
+        const Input('evidence', 'evidence', required: false, maxLength: 400),
       ]);
       if (f == null || !mounted) return;
-      final reviewed = f['status'] == 'confirmed'
+      if ((f['paid_on'] != null ||
+              f['direction'] == 'member_payment' && !api.demo) &&
+          f['evidence'] == null) {
+        throw const ApiIssue('payment_reference_required', 422);
+      }
+      final needsReview = f['status'] == 'confirmed' || f['paid_on'] != null;
+      final reviewed = needsReview
           ? await confirmDialog(
               context,
               'reviewEvidence',
-              t('reviewEvidenceHint'),
+              [
+                if (api.demo) t('fySandbox'),
+                for (final m in team['items'])
+                  if (m['id'] == f['member_id']) m['name'],
+                money(f['amount_paise'], api.language),
+                if (f['paid_on'] != null) f['paid_on'],
+                if (f['evidence'] != null) f['evidence'],
+                t('reviewEvidenceHint'),
+              ].join('\n'),
             )
           : false;
-      if (f['status'] == 'confirmed' && !reviewed) return;
+      if (!mounted ||
+          generation != api.generation ||
+          needsReview && !reviewed) {
+        return;
+      }
       await mutate(o, 'payments', {...f, 'reviewed': reviewed});
     }),
     if (o['status'] == 'delivered' &&
@@ -626,6 +653,10 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
         ),
     Notice(t('recordOnly')),
   ]);
+  String revisionRange(Json receipt) => t('revisionRange')
+      .replaceFirst('{from}', receipt['from_revision'].toString())
+      .replaceFirst('{to}', receipt['to_revision'].toString());
+
   Widget changes(Json o) => StackList([
     for (final ch in o['changes'])
       Panel(
@@ -776,7 +807,9 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
             }),
           if (ch['receipt'] != null) ...[
             SelectableText(
-              '${t("receipt")} · v${ch['receipt']['from_revision']} → v${ch['receipt']['to_revision']}\n${ch['receipt']['applied_at']}\n${money(ch['receipt']['impact']['revised_value_paise'])}',
+              '${t("receipt")} · ${revisionRange(ch['receipt'])}\n'
+              '${ch['receipt']['applied_at']}\n'
+              '${money(ch['receipt']['impact']['revised_value_paise'])}',
             ),
             button('shareReceipt', Icons.share_outlined, () async {
               final receipt = await api.request(

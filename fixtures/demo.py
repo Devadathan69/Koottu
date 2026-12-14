@@ -233,6 +233,7 @@ def seed(db):
             amount_paise=receipt,
             status="confirmed",
             evidence="DEMO-advance-reviewed",
+            confirmed_at=d.now(),
         )
         assignments = {}
         for who, allocation, finished in (("member", 140, 40), ("asha", 160, 60)):
@@ -284,6 +285,8 @@ def seed(db):
                 member_id=key(who),
                 policy_id=policy,
                 source=iid,
+                category="earning",
+                recognized_at=d.one(db, d.inspections, id=iid)["created_at"],
                 description=f"{finished} accepted bags × ₹30",
                 amount_paise=finished * 3000,
             )
@@ -299,6 +302,8 @@ def seed(db):
             member_id=key("member"),
             policy_id=policy,
             source="demo-approved-sample",
+            category="earning",
+            recognized_at=d.now(),
             description="Approved sample finishing",
             amount_paise=12000,
         )
@@ -324,6 +329,7 @@ def seed(db):
             amount_paise=100000,
             status="confirmed",
             evidence="DEMO-payment-reviewed",
+            confirmed_at=d.now(),
         )
         impact = {
             **ripple(200, 800, 600, 4, 3000000),

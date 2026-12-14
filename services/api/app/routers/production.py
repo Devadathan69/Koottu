@@ -5,6 +5,7 @@ from ..security import fail
 from .orders import latest
 
 from ..domain.process import production_steps
+from ..domain import experience, payouts
 
 
 @post("/orders/{oid}/samples", s.Sample, "leader")
@@ -178,10 +179,14 @@ def inspect_work(c, b):
             member_id=a["member_id"],
             policy_id=a["policy_id"],
             source=iid,
+            recognized_at=c.local(d.inspections, iid)["created_at"],
+            category="earning",
             description=f"{b.accepted} × {a['operation']}" if rule == "piece" else a["operation"],
             amount_paise=amount,
         )
     c.emit(c.group, o["id"], "work_inspected", {"inspection_id": iid}, [a["member_id"]])
+    if b.accepted and accepted_total == a["quantity"]:
+        experience.record(c, a)
     delivered = sum(
         row["counts"].get("accepted", {}).get(production_steps(c.spec(o)["fields"])[-1], 0)
         for row in d.rows(c.db, d.batches, order_id=o["id"])
@@ -242,6 +247,13 @@ def resolve(c, b):
     line = c.local(d.entitlements, case["source"], member_id=case["member_id"])
     if ledger(c, case["member_id"], case["order_id"])["approved_paise"] + b.adjustment_paise < 0:
         fail(422, "negative_entitlement")
+    uid, oid = case["member_id"], case["order_id"]
+    balances = payouts.balances(c.db, c.group, uid)
+    for scope in (balances[uid, oid], payouts.summary(balances.values())):
+        if scope["reserved_paise"] and (
+            scope["outstanding_paise"] + b.adjustment_paise < scope["reserved_paise"]
+        ):
+            fail(409, "payout_balance_changed")
     adjustment = d.insert(
         c.db,
         d.entitlements,
@@ -250,6 +262,8 @@ def resolve(c, b):
         member_id=case["member_id"],
         policy_id=line["policy_id"],
         source=case["id"],
+        recognized_at=d.now(),
+        category="adjustment",
         description=b.reason,
         amount_paise=b.adjustment_paise,
     )
@@ -277,14 +291,17 @@ def payment(c, b):
         and not d.one(c.db, d.settlements, order_id=o["id"], status="approved")
     ):
         fail(409, "approved_settlement_required")
+    reference_hash = payouts.manual(c, o, b)
     pid = d.insert(
         c.db,
         d.payments,
+        reference_hash=reference_hash,
         group_id=c.group,
         order_id=o["id"],
         reported_by=c.user,
         verified_by=c.user if b.status == "confirmed" else None,
-        **b.model_dump(exclude={"expected_version", "reviewed"}),
+        confirmed_at=d.now() if b.status == "confirmed" else None,
+        **b.model_dump(mode="json", exclude={"expected_version", "reviewed"}),
     )
     c.emit(c.group, o["id"], "payment_" + b.status, {"payment_id": pid})
     return {**c.bump(o), "payment_id": pid}
@@ -309,7 +326,7 @@ def reconcile(c, b):
             fail(422, "independent_evidence_required")
         if b.basis == "bank_statement" and p["method"] not in ("upi", "bank"):
             fail(422, "independent_evidence_required")
-    if p["status"] in ("confirmed", "failed"):
+    if p["status"] in ("confirmed", "failed", "reversed") or p["method"] == "sandbox":
         fail(409, "payment_final")
     if (
         p["member_id"]
@@ -317,7 +334,16 @@ def reconcile(c, b):
         and not d.one(c.db, d.settlements, order_id=p["order_id"], status="approved")
     ):
         fail(409, "approved_settlement_required")
-    d.update(c.db, d.payments, p["id"], status=b.outcome, verified_by=c.user)
+    changes = {}
+    if p["member_id"] and b.outcome == "confirmed":
+        c.member(p["member_id"])
+        payouts.require_funds(c, p["member_id"], p["order_id"], p["amount_paise"], omit_payment=p["id"])
+        changes["evidence"] = p["evidence"] or b.evidence
+        changes["reference_hash"] = payouts.reference(c, changes["evidence"], omit_payment=p["id"])
+    d.update(
+        c.db, d.payments, p["id"], status=b.outcome, verified_by=c.user, **changes,
+        confirmed_at=d.now() if b.outcome == "confirmed" else None,
+    )
     c.emit(
         c.group,
         p["order_id"],
@@ -396,6 +422,7 @@ def approve_settlement(c, b):
     o = c.order(b.expected_version, st["order_id"])
     if st["status"] != "proposed" or o["status"] != "settlement_pending":
         fail(409, "settlement_not_pending")
+    approved_at = d.now()
     for who, amount in st["snapshot"]["surplus"].items():
         d.insert(
             c.db,
@@ -405,6 +432,8 @@ def approve_settlement(c, b):
             member_id=who,
             policy_id=st["snapshot"]["policy_id"],
             source=st["id"],
+            category="earning",
+            recognized_at=approved_at,
             description="Approved surplus allocation",
             amount_paise=amount,
         )

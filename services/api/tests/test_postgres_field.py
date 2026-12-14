@@ -27,6 +27,15 @@ def test_postgres_direct_client_access_is_denied():
                     {"name": "public." + table},
                 ).one()
                 assert tuple(flags) == (True, False, False, False, False, False, True), table
+            for table in ("skill_events", "payout_events"):
+                assert connection.scalar(
+                    text("""
+                        SELECT has_table_privilege('koottu_runtime', :table, 'INSERT')
+                           AND NOT has_table_privilege('koottu_runtime', :table,
+                                                       'UPDATE,DELETE,TRUNCATE')
+                    """),
+                    {"table": "public." + table},
+                ), table
             assert connection.scalar(
                 text(
                     "SELECT NOT rolbypassrls AND NOT rolsuper FROM pg_roles WHERE rolname='koottu_runtime'"

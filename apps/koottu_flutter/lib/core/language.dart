@@ -17,14 +17,18 @@ class WordsDelegate extends LocalizationsDelegate<Words> {
   bool isSupported(Locale locale) =>
       Words.locales.contains(Locale(locale.languageCode));
   @override
-  Future<Words> load(Locale locale) async => Words(
-    jsonDecode(
-          await rootBundle.loadString(
-            'lib/l10n/app_${locale.languageCode}.arb',
-          ),
-        )
-        as Map<String, dynamic>,
-  );
+  Future<Words> load(Locale locale) async {
+    // Keep all three small dictionaries on the same loading path. loadString
+    // switches to an isolate once a translated bundle crosses 50 KiB.
+    final bytes = await rootBundle.load(
+      'lib/l10n/app_${locale.languageCode}.arb',
+    );
+    final text = utf8.decode(
+      bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+    );
+    return Words(jsonDecode(text) as Map<String, dynamic>);
+  }
+
   @override
   bool shouldReload(WordsDelegate old) => false;
 }

@@ -4,6 +4,16 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 
+def phone_login_enabled(settings):
+    """Enable the India pilot only after configuring the hosted Supabase SMS hook."""
+    return (
+        settings.mode in ("staging", "production")
+        and os.getenv("PHONE_AUTH_ENABLED", "").strip().lower() == "true"
+        and os.getenv("SUPABASE_URL", "").startswith("https://")
+        and bool(os.getenv("SUPABASE_PUBLISHABLE_KEY", "").strip())
+    )
+
+
 @dataclass
 class Settings:
     mode: str = "production"

@@ -279,7 +279,8 @@ class _AssistState extends ConsumerState<AssistedPage> with ApiActions {
         Panel(
           StackList([
             Text(
-              "${s['operator_name']} → ${s['participant_name']}",
+              "${t('operator')} · ${s['operator_name']}\n"
+              "${t('participant')} · ${s['participant_name']}",
               style: Theme.of(context).textTheme.titleMedium,
             ),
             Text(

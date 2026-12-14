@@ -215,6 +215,38 @@ inspections = owned(
     fk("reviewer", "profiles"),
     col("created_at", T, default=now),
 )
+skill_events = owned(
+    "skill_events",
+    fk("member_id", "profiles"),
+    fk("assignment_id", "assignments"),
+    fk("inspection_id", "inspections"),
+    col("skill"),
+    col("version", I),
+    col("sequence", I),
+    col("active", B),
+    col("delta", I),
+    col("reason"),
+    fk("actor_id", "profiles"),
+    col("created_at", T, default=now),
+    sa.UniqueConstraint("assignment_id", "version"),
+    sa.UniqueConstraint("group_id", "member_id", "order_id", "skill", "sequence"),
+    sa.CheckConstraint("version > 0 AND sequence > 0 AND delta BETWEEN -1 AND 1"),
+)
+capability_consents = tenant(
+    "capability_consents",
+    fk("member_id", "profiles"),
+    col("display_name", nullable=True),
+    col("updated_at", T),
+    sa.UniqueConstraint("group_id", "member_id"),
+)
+capability_links = tenant(
+    "capability_links",
+    fk("member_id", "profiles", True),
+    col("token_hash"),
+    col("expires_at", T),
+    col("revoked", B, default=False),
+    sa.UniqueConstraint("token_hash"),
+)
 changes = owned(
     "changes",
     col("revision", I),
@@ -242,6 +274,8 @@ entitlements = owned(
     col("source"),
     col("description"),
     col("amount_paise", I),
+    col("recognized_at", T, nullable=True),
+    col("category", nullable=True),
     sa.UniqueConstraint("order_id", "source", "member_id"),
 )
 corrections = owned(
@@ -262,10 +296,64 @@ payments = owned(
     col("method", nullable=True),
     col("reported_by", nullable=True),
     col("verified_by", nullable=True),
+    col("confirmed_at", T, nullable=True),
+    col("paid_on", nullable=True),
+    col("reversed_at", T, nullable=True),
+    col("reference_hash", nullable=True),
     sa.CheckConstraint("amount_paise > 0"),
     sa.UniqueConstraint("order_id", "direction", "evidence"),
 )
 settlements = owned("settlements", col("snapshot", J), col("status"), fk("actor_id", "profiles"))
+sa.Index("uq_payment_reference", payments.c.group_id, payments.c.reference_hash, unique=True)
+payout_batches = owned(
+    "payout_batches",
+    fk("created_by", "profiles"),
+    fk("approved_by", "profiles", True),
+    col("created_at", T, default=now),
+    col("status"),
+    col("version", I, default=1),
+    col("sandbox", B),
+    sa.UniqueConstraint("group_id", "order_id", "id"),
+)
+payout_lines = owned(
+    "payout_lines",
+    fk("batch_id", "payout_batches"),
+    fk("member_id", "profiles"),
+    col("amount_paise", I),
+    col("status"),
+    col("recipient_ref", nullable=True),
+    col("provider_id", nullable=True),
+    col("provider_version", I, default=0),
+    col("next_at", T, nullable=True),
+    fk("payment_id", "payments", True),
+    sa.CheckConstraint("amount_paise > 0"),
+    sa.UniqueConstraint("batch_id", "member_id"),
+    sa.UniqueConstraint("provider_id"),
+    sa.UniqueConstraint("payment_id"),
+    sa.ForeignKeyConstraint(
+        ["group_id", "order_id", "batch_id"],
+        ["payout_batches.group_id", "payout_batches.order_id", "payout_batches.id"],
+    ),
+    sa.ForeignKeyConstraint(
+        ["group_id", "member_id"], ["memberships.group_id", "memberships.user_id"]
+    ),
+)
+sa.Index("ix_payout_lines_due", payout_lines.c.status, payout_lines.c.next_at)
+payout_events = owned(
+    "payout_events",
+    fk("batch_id", "payout_batches"),
+    fk("line_id", "payout_lines", True),
+    fk("actor_id", "profiles", True),
+    col("status"),
+    col("reason"),
+    col("provider_event", nullable=True),
+    col("created_at", T, default=now),
+    sa.UniqueConstraint("provider_event"),
+    sa.ForeignKeyConstraint(
+        ["group_id", "order_id", "batch_id"],
+        ["payout_batches.group_id", "payout_batches.order_id", "payout_batches.id"],
+    ),
+)
 tokens = owned(
     "review_tokens",
     col("token_hash"),

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from services.api.app import db as d
 from services.api.app.settings import Settings
 from .invitations import deliver_invitation
+from .payouts import tick as payout_tick
 
 
 def claim(engine, settings):
@@ -319,7 +320,8 @@ def main():
             if job:
                 deliver(engine, settings, job)
             sent_invitation = deliver_invitation(engine, settings)
-            if not job and not sent_invitation:
+            paid_job = payout_tick(engine, settings)
+            if not job and not sent_invitation and not paid_job:
                 time.sleep(float(os.getenv("WORKER_POLL_SECONDS", "3")))
         except Exception as exc:
             logging.error("worker cycle failed: %s", type(exc).__name__)

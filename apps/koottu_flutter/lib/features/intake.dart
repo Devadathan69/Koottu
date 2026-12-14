@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -9,30 +8,87 @@ import '../core/theme.dart';
 import '../shared/ui.dart';
 import '../shared/forms.dart';
 import 'voice.dart';
+import 'guided_intake.dart';
+import 'intake_attachment.dart';
 
-class Intake extends ConsumerStatefulWidget {
+class Intake extends ConsumerWidget {
   const Intake({super.key});
   @override
-  ConsumerState<Intake> createState() => _IntakeState();
+  Widget build(BuildContext context, WidgetRef ref) => _IntakeEntry(
+    key: ValueKey(ref.watch(sessionProvider.select((s) => s.generation))),
+  );
 }
 
-class _IntakeState extends ConsumerState<Intake> with ApiActions {
+class _IntakeEntry extends ConsumerStatefulWidget {
+  const _IntakeEntry({super.key});
+  @override
+  ConsumerState<_IntakeEntry> createState() => _IntakeEntryState();
+}
+
+class _IntakeEntryState extends ConsumerState<_IntakeEntry> {
+  late Future<Json> draft = ref.read(sessionProvider).draft('order');
+  Json? manual;
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Json>(
+    future: draft,
+    builder: (c, snapshot) {
+      if (snapshot.hasError) {
+        return PageFrame(
+          'newOrder',
+          StackList([
+            Notice(humanError(c, snapshot.error), error: true),
+            ActionButton(
+              'retry',
+              Icons.refresh,
+              () => setState(
+                () => draft = ref.read(sessionProvider).draft('order'),
+              ),
+            ),
+          ]),
+        );
+      }
+      if (!snapshot.hasData) {
+        return const PageFrame('newOrder', LinearProgressIndicator());
+      }
+      final saved = manual ?? snapshot.requireData;
+      final useManual =
+          saved['mode'] == 'manual' ||
+          saved['order'] != null ||
+          saved.isNotEmpty && saved['guided'] == null;
+      return useManual
+          ? _ManualIntake(saved)
+          : GuidedIntake(
+              saved,
+              openManual: (value) => setState(() => manual = value),
+            );
+    },
+  );
+}
+
+class _ManualIntake extends ConsumerStatefulWidget {
+  final Json saved;
+  const _ManualIntake(this.saved);
+  @override
+  ConsumerState<_ManualIntake> createState() => _ManualIntakeState();
+}
+
+class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
   final title = TextEditingController(), source = TextEditingController();
   String? media, order;
   int version = 1;
   Json extracted = {};
   String key = uuid.v4();
-  bool loaded = false;
-  Session get api => ref.read(sessionProvider);
+  Json? pending;
+  late final Session api;
+  late final int generation;
+  bool get current => api.generation == generation;
   @override
   void initState() {
     super.initState();
-    load();
-  }
-
-  Future<void> load() async {
-    final s = await api.draft('order');
-    if (!mounted) return;
+    api = ref.read(sessionProvider);
+    generation = api.generation;
+    final s = widget.saved;
     title.text = s['title'] ?? '';
     source.text = s['source'] ?? '';
     media = s['media'];
@@ -40,23 +96,31 @@ class _IntakeState extends ConsumerState<Intake> with ApiActions {
     version = s['version'] ?? 1;
     key = s['key'] ?? key;
     extracted = Map<String, dynamic>.from(s['extracted'] ?? {});
-    setState(() => loaded = true);
+    pending = (s['manual_submission'] as Map?)?.cast<String, dynamic>();
   }
 
   Future<void> save() async {
+    if (!current) return;
+    final inputs = {
+      'title': title.text,
+      'source': source.text,
+      'media': media,
+      'key': key,
+      'extracted': extracted,
+      'mode': 'manual',
+      'manual_submission': pending,
+    };
     final saved = await api.draft('order');
+    if (!current) return;
     if (saved['key'] == key && order == null && saved['order'] != null) {
       order = saved['order'];
       version = saved['version'] ?? version;
     }
     await api.saveDraft('order', {
-      'title': title.text,
-      'source': source.text,
-      'media': media,
+      ...inputs,
       'order': order,
       'version': version,
-      'key': key,
-      'extracted': extracted,
+      if (widget.saved['guided'] != null) 'guided': widget.saved['guided'],
     });
   }
 
@@ -67,69 +131,94 @@ class _IntakeState extends ConsumerState<Intake> with ApiActions {
     super.dispose();
   }
 
-  Future<void> persistDraft() async {
-    if (title.text.trim().isEmpty) {
-      throw const ApiIssue('title_required', 422);
-    }
-    await save();
-    if (order == null) {
-      final queued = await api.queued(key);
-      if (queued != null) {
-        await api.synchronize();
-        final saved = await api.draft('order');
-        order = saved['order'] ?? (await api.queued(key))?['order'];
-        version = saved['version'] ?? version;
-        if (order == null) {
-          throw ApiIssue(
-            (await api.queued(key))?['reason'] ?? 'connection_unavailable',
-            0,
-          );
-        }
-      }
-    }
-    if (order == null) {
-      final r = await api.request(
-        'POST',
-        '/orders',
-        body: {'title': title.text, 'source': source.text, 'media_id': media},
-        key: key,
-      );
-      order = r['id'];
-      version = r['version'];
-      await save();
-    } else {
-      final r = await api.request(
-        'PATCH',
-        '/orders/$order/draft',
-        body: {
-          'title': title.text,
-          'source': source.text,
-          'expected_version': version,
-        },
-      );
-      version = r['version'];
-      await save();
-    }
-  }
-
   Future<void> create() async {
-    await persistDraft();
     final r = await api.request(
       'POST',
-      '/orders/$order/extract',
-      body: {'expected_version': version, 'language': api.language},
+      '/orders/intake/preview',
+      body: {'source': source.text, 'language': api.language},
     );
-    version = r['version'];
-    extracted = r;
+    if (!mounted || !current) return;
+    extracted = {
+      ...extracted,
+      for (final entry in r.entries)
+        if (entry.value != null) entry.key: entry.value,
+    };
     await save();
+  }
+
+  Future<void> submit() async {
+    final submission = pending!;
+    final data = Map<String, dynamic>.from(submission['data']);
+    final queued = await api.queued(key);
+    if (!mounted || !current) return;
+    if (order == null && queued != null) {
+      await api.synchronize();
+      final synced = await api.draft('order');
+      if (!mounted || !current) return;
+      order = synced['order'];
+      version = synced['version'] ?? version;
+      if (order == null) throw const ApiIssue('connection_unavailable', 0);
+    }
+    late Json result;
+    try {
+      if (order == null) {
+        result = await api.request(
+          'POST',
+          '/orders',
+          key: submission['key'],
+          body: data,
+        );
+      } else {
+        if (submission['patch_version'] == null) {
+          submission['patch_version'] = version;
+          await save();
+        }
+        if (!mounted || !current) return;
+        final patched = await api.request(
+          'PATCH',
+          '/orders/$order/draft',
+          key: submission['patch_key'],
+          body: {
+            'title': data['title'],
+            'source': data['source'],
+            'expected_version': submission['patch_version'],
+          },
+        );
+        if (!mounted || !current) return;
+        version = patched['version'];
+        await save();
+        if (!mounted || !current) return;
+        result = await api.request(
+          'POST',
+          '/orders/$order/confirm-fields',
+          key: submission['key'],
+          body: {...(data['reviewed'] as Json), 'expected_version': version},
+        );
+      }
+    } on ApiIssue catch (e) {
+      if (mounted && current && e.status == 422) {
+        pending = null;
+        await save();
+      }
+      rethrow;
+    }
+    if (!current) return;
+    final saved = await api.draft('order');
+    if (!current) return;
+    if (saved['key'] == key) {
+      await api.clearDraft('order');
+      if (current) await api.clearDraft('audio:order');
+    }
+    if (mounted && current) context.go('/orders/${result['id']}');
   }
 
   Future<void> fields() async {
     final c = context;
+    if (title.text.trim().isEmpty) throw const ApiIssue('title_required', 422);
     final f = await edit(c, 'reviewFields', [
       for (final field in {
         'buyer_name': 'buyerName',
-        'buyer_email': 'verifiedContact',
+        'buyer_email': 'intakeContact',
         'product': 'product',
       }.entries)
         Input(
@@ -204,53 +293,47 @@ class _IntakeState extends ConsumerState<Intake> with ApiActions {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(d, true),
-            child: Text(tr(d, 'confirm')),
+            child: Text(tr(d, 'intakeConfirmCreate')),
           ),
         ],
       ),
     );
-    if (ok != true) return;
-    await api.request(
-      'POST',
-      '/orders/$order/confirm-fields',
-      body: {
-        'expected_version': version,
-        'fields': f,
-        'critical_fields_reviewed': true,
+    if (ok != true || !c.mounted || !current) return;
+    pending = {
+      'key': uuid.v4(),
+      'patch_key': uuid.v4(),
+      'data': {
+        'title': title.text,
+        'source': source.text,
+        'media_id': media,
+        'reviewed': {'fields': f, 'critical_fields_reviewed': true},
       },
-    );
-    await api.clearDraft('order');
-    await api.clearDraft('audio:order');
-    if (c.mounted) c.go('/orders/$order');
+    };
+    await save();
+    await submit();
   }
 
   Future<void> attach() async {
-    final r = await FilePicker.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['png', 'jpg', 'jpeg', 'pdf'],
-      withData: true,
-    );
-    if (r == null) return;
-    final file = r.files.single;
-    final raw = file.bytes;
-    if (raw == null || raw.length > 5 * 1024 * 1024) {
-      throw const ApiIssue('invalid_media', 422);
-    }
-    final v = await api.upload(
-      raw,
-      {'png': 'image/png', 'pdf': 'application/pdf'}[file.extension
-              ?.toLowerCase()] ??
-          'image/jpeg',
-    );
-    media = v['id'];
+    final uploaded = await attachOrderFile(api);
+    if (uploaded == null || !mounted || !current) return;
+    media = uploaded;
     await save();
   }
 
   @override
   Widget build(BuildContext c) => PageFrame(
     'newOrder',
-    loaded
+    pending != null
         ? StackList([
+            Notice(tr(c, 'intakePendingCreate')),
+            ...feedback,
+            ActionButton(
+              'retry',
+              Icons.refresh,
+              busy ? null : () => act(submit),
+            ),
+          ])
+        : StackList([
             heading(c, 'buyerRequest'),
             Text(tr(c, 'intakeHint')),
             TextField(
@@ -278,7 +361,7 @@ class _IntakeState extends ConsumerState<Intake> with ApiActions {
               label: Text(tr(c, media == null ? 'attach' : 'attached')),
             ),
             ...feedback,
-            if (order == null)
+            if (order == null && widget.saved['mode'] != 'manual')
               ActionButton(
                 'queueDraft',
                 Icons.cloud_upload_outlined,
@@ -310,12 +393,7 @@ class _IntakeState extends ConsumerState<Intake> with ApiActions {
             ActionButton(
               'manualEntry',
               Icons.edit_note,
-              busy
-                  ? null
-                  : () => act(() async {
-                      await persistDraft();
-                      if (mounted) await fields();
-                    }),
+              busy ? null : () => act(fields),
             ),
             if (extracted.isNotEmpty) ...[
               for (final question in extracted['questions'] as List? ?? [])
@@ -349,7 +427,6 @@ class _IntakeState extends ConsumerState<Intake> with ApiActions {
               tr(c, 'savedLocally'),
               style: const TextStyle(color: KoottuColors.muted, fontSize: 13),
             ),
-          ])
-        : const LinearProgressIndicator(),
+          ]),
   );
 }

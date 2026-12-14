@@ -6,12 +6,15 @@ import 'package:go_router/go_router.dart';
 import 'core/language.dart';
 import 'core/session.dart';
 import 'core/theme.dart';
+import 'features/experience.dart';
+import 'features/financial_year.dart';
 import 'features/intake.dart';
 import 'features/pilot_identity.dart';
 import 'features/leader.dart';
 import 'features/member.dart';
 import 'features/onboarding.dart';
 import 'features/order_detail.dart';
+import 'features/payouts.dart';
 import 'features/portals.dart';
 import 'features/utilities.dart';
 
@@ -65,6 +68,7 @@ GoRouter routes(Session s) => GoRouter(
         path.startsWith('/sign-in/') ||
         path.startsWith('/invite/') ||
         path == '/buyer' ||
+        path.startsWith('/capability/') ||
         path.startsWith('/review/') ||
         path == '/assist') {
       return null;
@@ -111,6 +115,24 @@ GoRouter routes(Session s) => GoRouter(
       ),
     ),
     GoRoute(
+      path: '/leader/finance',
+      builder: (_, _) => const FinancialYearReport(),
+    ),
+    for (final role in ['leader', 'member'])
+      GoRoute(path: '/$role/payouts', builder: (_, _) => const WorkerPayouts()),
+    GoRoute(
+      path: '/leader/capabilities',
+      builder: (_, _) => const ExperiencePage.group(),
+    ),
+    GoRoute(
+      path: '/leader/team/:id',
+      builder: (_, st) => ExperiencePage.member(st.pathParameters['id']!),
+    ),
+    GoRoute(
+      path: '/member/profile',
+      builder: (_, _) => const ExperiencePage.member('me'),
+    ),
+    GoRoute(
       path: '/leader/:tab',
       builder: (_, st) => Leader(st.pathParameters['tab']!),
     ),
@@ -131,6 +153,10 @@ GoRouter routes(Session s) => GoRouter(
       ),
     ),
     GoRoute(path: '/buyer', builder: (_, _) => const Buyer(null)),
+    GoRoute(
+      path: '/capability/:token',
+      builder: (_, st) => CapabilityCard(st.pathParameters['token']!),
+    ),
     GoRoute(
       path: '/review/:token',
       builder: (_, st) => Buyer(st.pathParameters['token']!),

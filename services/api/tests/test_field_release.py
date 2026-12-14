@@ -70,18 +70,20 @@ def field(tmp_path, monkeypatch):
     options = {"loop_factory": InProcessLoop} if os.getenv("KOOTTU_TEST_IN_PROCESS") == "1" else {}
     with TestClient(app, backend_options=options) as web:
 
-        def user(confirmed=True):
-            uid = str(uuid4())
-            email = uid[:12] + "@test.invalid"
-            people[uid] = {
-                "id": uid,
-                "email": email,
-                "email_confirmed_at": "2026-01-01" if confirmed else None,
-            }
+        def user(confirmed=True, *, phone=None, subject=None):
+            uid = subject or str(uuid4())
+            email = "" if phone else uid[:12] + "@test.invalid"
+            # A new session can present a different contact for the same subject. The
+            # provider's current /user record, not the JWT contact, proves verification.
+            record = people.setdefault(uid, {"id": uid})
+            channel = "phone" if phone else "email"
+            record[channel] = phone or email
+            record[channel + "_confirmed_at"] = "2026-01-01" if confirmed else None
             token = jwt.encode(
                 {
                     "sub": uid,
                     "email": email,
+                    "phone": phone or "",
                     "iss": issuer,
                     "aud": "authenticated",
                     "exp": db.now() + timedelta(minutes=30),
@@ -101,7 +103,7 @@ def field(tmp_path, monkeypatch):
                 assert r.status_code == status, (path, r.text)
                 return r.json().get("data", r.json())
 
-            return call, email
+            return call, "+" + phone.lstrip("+") if phone else email
 
         yield web, user
 
@@ -212,6 +214,168 @@ def test_whatsapp_and_revoked_email_invitations_do_not_send_mail(invitation_grou
     reply = {"token": whatsapp["invite"], "decision": "accept"}
     outsider("POST", "/invites/respond", reply, 403)
     assert member("POST", "/invites/respond", reply)["group_id"] == group
+
+
+def test_phone_feature_flag_controls_config_and_invites(invitation_group, monkeypatch):
+    web, leader, _, _, _, group = invitation_group
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "never-return-this")
+    monkeypatch.delenv("PHONE_AUTH_ENABLED", raising=False)
+    assert web.get("/v1/config").json()["data"]["phone_enabled"] is False
+    path = f"/groups/{group}/invites"
+    phone = {"email": "+919999999999"}
+    for enabled in (False, True):
+        monkeypatch.setenv("PHONE_AUTH_ENABLED", str(enabled).lower())
+        config = web.get("/v1/config").json()["data"]
+        assert config["phone_enabled"] is enabled
+        assert config["publishable_key"] == "public-test"
+        assert "never-return-this" not in str(config)
+        leader("POST", path, {**phone, "delivery": "email"}, 422)
+        for delivery in ({}, {"delivery": "whatsapp"}):
+            if not enabled:
+                leader("POST", path, {**phone, **delivery}, 422)
+            else:
+                for invalid in ("+12025550100", "+911234567890"):
+                    response = leader("POST", path, {"email": invalid, **delivery}, 422)
+                    assert response["code"] == "invalid_mobile"
+        assert leader("GET", "/team")["invites"] == []
+    for key, value in (
+        ("SUPABASE_URL", "http://auth.test.invalid"),
+        ("SUPABASE_PUBLISHABLE_KEY", ""),
+    ):
+        with monkeypatch.context() as incomplete:
+            incomplete.setenv(key, value)
+            assert web.get("/v1/config").json()["data"]["phone_enabled"] is False
+            leader("POST", path, {**phone, "delivery": "whatsapp"}, 422)
+
+
+def test_demo_never_offers_sms_even_if_the_host_enables_it(web, monkeypatch):
+    monkeypatch.setenv("PHONE_AUTH_ENABLED", "true")
+    monkeypatch.setenv("SUPABASE_URL", "https://auth.test.invalid")
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "public-test")
+    assert web.get("/v1/config").json()["data"]["phone_enabled"] is False
+
+
+def test_phone_only_consent_and_contact_bound_membership(field, monkeypatch):
+    monkeypatch.setenv("PHONE_AUTH_ENABLED", "true")
+    web, new = field
+    leader, _ = new(phone="918888888888")
+    consent(leader)
+    group = leader(
+        "POST",
+        "/groups",
+        {"name": "SHG", "production_type": "Food", "steps": ["cook"], "bottleneck": "cook"},
+    )["id"]
+    member, contact = new(False, phone="919999999999")
+    before = member("GET", "/me")
+    assert before["needs_consent"] and not before["memberships"]
+    assert before["profile"]["name"] == before["profile"]["email"] == ""
+    form = {"name": "Worker", "version": "pilot-1", "agree": True}
+    assert member("POST", "/me/consent", form, 403)["code"] == "verified_identity_required"
+    assert member("GET", "/me")["needs_consent"]
+    member, _ = new(phone=contact[1:], subject=before["profile"]["id"])
+    consent(member)
+    invited = leader("POST", f"/groups/{group}/invites", {"delivery": "whatsapp", "email": contact})
+    assert invited["url"].endswith("/#/invite/" + invited["invite"])
+    assert contact[1:] not in invited["url"]
+    with Session(web.app.state.engine) as session:
+        row = db.one(session, db.invites, id=invited["id"])
+        assert row["email_status"] is None and row["email_payload"] is None
+    body = {"token": invited["invite"], "decision": "accept"}
+    # Another verified phone, and the right phone still pending on an email account,
+    # must both leave the invitation available for its verified recipient.
+    outsider, _ = new(phone="917777777777")
+    consent(outsider)
+    email_user, _ = new()
+    consent(email_user)
+    pending, _ = new(False, phone=contact, subject=email_user("GET", "/me")["profile"]["id"])
+    for wrong in (outsider, pending):
+        wrong("POST", "/invites/respond", body, 403)
+        wrong("GET", "/me", group=group, status=403)
+
+    def unavailable(*args, **kwargs):
+        raise httpx.ReadTimeout("Verification provider unavailable")
+
+    with monkeypatch.context() as offline:
+        offline.setattr(httpx, "get", unavailable)
+        member("POST", "/invites/respond", body, 503)
+    assert member("GET", "/me")["memberships"] == []
+    assert member("POST", "/invites/respond", body)["group_id"] == group
+    member("POST", "/invites/respond", body, 403)
+    assert member("GET", "/me", group=group)["role"] == "member"
+    assert member("GET", "/me/work")["items"] == []
+    for path in ("/orders", "/finance/years/2026", "/team"):
+        member("GET", path, status=403)
+    assert contact[1:] not in str(leader("GET", "/team")["items"])
+
+
+def test_linked_phone_retains_email_account_by_subject_only(invitation_group, field, monkeypatch):
+    monkeypatch.setenv("PHONE_AUTH_ENABLED", "true")
+    _, leader, _, _, _, group = invitation_group
+    _, new = field
+    original = leader("GET", "/me")
+    assert original["phone_linked"] is False
+    linked, _ = new(phone="919999999999", subject=original["profile"]["id"])
+    restored = linked("GET", "/me")
+    assert restored["phone_linked"] is True
+    assert restored["profile"] == original["profile"]
+    assert restored["group"]["id"] == group and restored["role"] == "leader"
+    assert not restored["needs_consent"]
+    # A different Supabase subject must never acquire membership by matching digits.
+    different, _ = new(phone="919999999999")
+    consent(different)
+    different("GET", "/orders", group=group, status=403)
+    monkeypatch.setenv("PHONE_AUTH_ENABLED", "false")
+    assert linked("GET", "/orders", group=group)["items"] == []
+
+
+@pytest.mark.parametrize("digits", ["919999999999", "+12025550100"])
+def test_buyer_review_requires_current_confirmed_phone(
+    field, invitation_group, digits, monkeypatch
+):
+    monkeypatch.setenv("PHONE_AUTH_ENABLED", "true")
+    _, new = field
+    _, leader, _, _, _, _ = invitation_group
+    buyer, contact = new(phone=digits)
+    consent(buyer)
+    fields = {
+        "product": "Lunch",
+        "buyer_name": "Buyer",
+        "buyer_email": contact,
+        "quantity": 4,
+        "unit": "pack",
+        "unit_price_paise": 9000,
+        "due": (date.today() + timedelta(days=3)).isoformat(),
+        "material": "Rice",
+        "dimensions": "1 portion",
+        "finish": "packed",
+        "criteria": "sealed",
+        "sample_required": False,
+        "payment_terms": "On delivery",
+    }
+    order = leader(
+        "POST",
+        "/orders",
+        {"title": "Meals", "reviewed": {"fields": fields, "critical_fields_reviewed": True}},
+    )
+    path = "/orders/" + order["id"]
+    link = leader(
+        "POST", path + "/review-links", {"subject": "status", "expected_version": order["version"]}
+    )
+    url = "/review/" + link["token"]
+    assert buyer("GET", url)["title"] == "Meals"
+    # Existing international orders remain accessible despite India-only new SMS invitations.
+    outsider, _ = new(phone="917777777777")
+    consent(outsider)
+    new(False, phone=digits, subject=buyer("GET", "/me")["profile"]["id"])
+    for unverified in (outsider, buyer):
+        assert unverified("GET", url, status=403)["code"] == "verified_identity_required"
+        unverified(
+            "POST",
+            "/review/message",
+            {"token": link["token"], "kind": "message", "message": "Should be rejected"},
+            403,
+        )
+    assert not any(r["kind"] == "buyer_message" for r in leader("GET", path)["timeline"])
 
 
 def test_business_type_belongs_to_the_selected_group_and_is_editable_by_its_leader(field):

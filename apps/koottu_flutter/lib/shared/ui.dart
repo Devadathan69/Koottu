@@ -348,6 +348,7 @@ class PageFrame extends ConsumerWidget {
   final bool nav;
   final int selected;
   final bool wide;
+  final bool scroll;
   const PageFrame(
     this.title,
     this.child, {
@@ -357,6 +358,7 @@ class PageFrame extends ConsumerWidget {
     this.nav = false,
     this.selected = 0,
     this.wide = false,
+    this.scroll = true,
   });
   @override
   Widget build(BuildContext c, WidgetRef ref) {
@@ -432,10 +434,12 @@ class PageFrame extends ConsumerWidget {
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: wide ? 950 : 560),
-            child: ListView(
-              padding: const EdgeInsets.all(16),
-              children: [child, const SizedBox(height: 24)],
-            ),
+            child: scroll
+                ? ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [child, const SizedBox(height: 24)],
+                  )
+                : child,
           ),
         ),
       ),

@@ -1,4 +1,5 @@
 import os
+import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import sqlalchemy as sa
@@ -9,6 +10,7 @@ from ..adapters import invite_email
 from ..adapters.verified_buyer import verify
 from ..receipts import seal
 from ..security import digest, opaque, fail
+from ..settings import phone_login_enabled
 
 
 @get("/me")
@@ -22,6 +24,8 @@ def me(c):
         "needs_consent": c.settings.mode != "demo"
         and not c.profile["preferences"].get("consent_version"),
         "environment": c.settings.mode,
+        # Display hint only. Acceptance still checks the confirmed contact with Auth.
+        "phone_linked": bool(c.claims.get("phone")),
         "granted_role": c.role,
     }
 
@@ -112,12 +116,11 @@ def invite(c, b):
             if previous["email_status"] != "failed":
                 return {"id": previous["id"], "email_status": previous["email_status"]}
             d.update(c.db, d.invites, previous["id"], status="revoked")
-    if (
-        b.delivery == "whatsapp"
-        and b.email.startswith("+")
-        and os.getenv("PHONE_AUTH_ENABLED", "false").lower() != "true"
-    ):
-        fail(422, "invite_email_required")
+    if "@" not in b.email:
+        if not phone_login_enabled(c.settings):
+            fail(422, "invite_email_required")
+        if not re.fullmatch(r"\+91[6-9][0-9]{9}", b.email):
+            fail(422, "invalid_mobile")
     token = opaque()
     url = c.settings.portal + "/#/invite/" + token
     email_delivery = {}
@@ -349,6 +352,9 @@ def manage_member(c, b):
     ):
         fail(409, "resolve_active_assignments")
     d.update(c.db, d.memberships, member["id"], status="inactive")
+    from ..domain.experience import revoke_consent
+
+    revoke_consent(c.db, c.group, uid)
     if not d.one(c.db, d.memberships, user_id=uid, status="active"):
         c.db.execute(d.devices.delete().where(d.devices.c.user_id == uid))
     c.db.execute(

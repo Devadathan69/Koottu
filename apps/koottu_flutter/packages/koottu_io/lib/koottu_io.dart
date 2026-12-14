@@ -29,8 +29,14 @@ Future<(int, Map<String, dynamic>)> send(
       responseType: ResponseType.plain,
     ),
   );
+  final type = result.headers
+      .value('content-type')
+      ?.split(';')
+      .first
+      .trim()
+      .toLowerCase();
   if (result.statusCode == 200 &&
-      (result.headers.value('content-type') ?? '').startsWith('text/plain')) {
+      (type == 'text/plain' || type == 'text/csv')) {
     return (
       200,
       {

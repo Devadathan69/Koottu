@@ -16,9 +16,10 @@ from sqlalchemy.orm import Session
 
 from . import db as d, schemas as s
 from .context import api
+from .routers import experience, finance, payouts  # noqa: F401
 from .routers import agent, assisted, changes, exports, identity, media, orders, production  # noqa: F401
 from .security import demo_jwt, fail
-from .settings import Settings
+from .settings import Settings, phone_login_enabled
 
 
 def create_app(settings=None):
@@ -162,7 +163,7 @@ def create_app(settings=None):
         return {
             "data": {
                 "demo": config.mode == "demo",
-                "phone_enabled": os.getenv("PHONE_AUTH_ENABLED", "false").lower() == "true",
+                "phone_enabled": phone_login_enabled(config),
                 "supabase_url": os.getenv("SUPABASE_URL", ""),
                 "publishable_key": os.getenv("SUPABASE_PUBLISHABLE_KEY", ""),
                 "notice_version": "pilot-1",

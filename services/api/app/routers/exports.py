@@ -68,7 +68,13 @@ def personal_export(c):
         "work": d.rows(c.db, d.assignments, member_id=uid),
         "progress": d.rows(c.db, d.progress, actor_id=uid),
         "earnings": d.rows(c.db, d.entitlements, member_id=uid),
+        "experience": d.rows(c.db, d.skill_events, member_id=uid),
+        "capability_consent": d.rows(c.db, d.capability_consents, member_id=uid),
         "payments": d.rows(c.db, d.payments, member_id=uid),
+        "payout_lines": [
+            {k: v for k, v in line.items() if k != "recipient_ref"}
+            for line in d.rows(c.db, d.payout_lines, member_id=uid)
+        ],
         "corrections": d.rows(c.db, d.corrections, member_id=uid),
         "decisions": d.rows(c.db, d.approvals, actor_id=uid),
         "assistance": d.rows(c.db, d.assisted, participant_id=uid),
@@ -91,11 +97,14 @@ def group_export(c):
         d.batches,
         d.progress,
         d.inspections,
+        d.skill_events,
         d.changes,
         d.approvals,
         d.policies,
         d.entitlements,
         d.payments,
+        d.payout_batches,
+        d.payout_events,
         d.settlements,
         d.corrections,
         d.evidence,
@@ -113,6 +122,7 @@ def group_export(c):
 @post("/me/removal", s.Removal)
 def remove_account(c, b):
     from ..adapters.verified_buyer import verify
+    from ..domain.experience import revoke_consent
 
     verify(c)
     for membership in c.members:
@@ -126,6 +136,7 @@ def remove_account(c, b):
             fail(409, "another_leader_required")
     for membership in c.members:
         d.update(c.db, d.memberships, membership["id"], status="inactive")
+        revoke_consent(c.db, membership["group_id"], c.user)
         c.emit(membership["group_id"], membership["id"], "account_removal_requested")
     c.db.execute(d.devices.delete().where(d.devices.c.user_id == c.user))
     c.db.execute(

@@ -7,19 +7,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:koottu_io/koottu_io.dart' as io;
 import 'package:uuid/uuid.dart';
+import 'api_issue.dart';
+import 'phone.dart';
+
+export 'api_issue.dart';
 
 typedef Json = Map<String, dynamic>;
 final sessionProvider = ChangeNotifierProvider<Session>((ref) => Session());
 const uuid = Uuid();
 const developerDemo = bool.fromEnvironment("KOOTTU_DEVELOPER_DEMO");
-
-class ApiIssue implements Exception {
-  final String code;
-  final int status;
-  const ApiIssue(this.code, this.status);
-  @override
-  String toString() => code.replaceAll('_', ' ');
-}
 
 class Session extends ChangeNotifier {
   String? token;
@@ -40,7 +36,7 @@ class Session extends ChangeNotifier {
       throw const ApiIssue('field_server_required', 503);
     }
     demo = developerDemo && cfg['demo'] == true;
-    phoneEnabled = cfg['phone_enabled'] == true;
+    phoneEnabled = !demo && cfg['phone_enabled'] == true;
     if (!demo) {
       final url = cfg['supabase_url']?.toString() ?? '';
       final key = cfg['publishable_key']?.toString() ?? '';
@@ -66,8 +62,8 @@ class Session extends ChangeNotifier {
       'apikey': authKey,
       'Content-Type': 'application/json',
       if (bearer != null) 'Authorization': 'Bearer $bearer',
-    }, json: body);
-    if (res.$1 >= 400) {
+    }, json: method == 'GET' ? null : body);
+    if (res.$1 < 200 || res.$1 >= 300) {
       throw ApiIssue(
         res.$2['error_code']?.toString() ?? 'auth_request_failed',
         res.$1,
@@ -77,13 +73,23 @@ class Session extends ChangeNotifier {
   }
 
   Future<void> sendCode(String contact, {bool recovery = false}) async {
-    await configuration();
-    final phone = contact.startsWith('+');
-    if (phone && (!phoneEnabled || recovery)) {
-      throw const ApiIssue('phone_unavailable', 422);
+    if (!contact.contains('@')) {
+      final phone = normalizeMobile(contact);
+      if (recovery) throw const ApiIssue('phone_unavailable', 422);
+      await _mobileRequest(() async {
+        await configuration();
+        _requireSms();
+        await auth('POST', 'otp', {
+          'phone': phone,
+          'channel': 'sms',
+          'create_user': true,
+        });
+      });
+      return;
     }
+    await configuration();
     await auth('POST', recovery ? 'recover' : 'otp', {
-      (phone ? 'phone' : 'email'): contact,
+      'email': contact.trim(),
       if (!recovery) 'create_user': true,
     });
   }
@@ -93,15 +99,32 @@ class Session extends ChangeNotifier {
     String code, {
     String? newPassword,
   }) async {
-    final phone = contact.startsWith('+');
+    if (!contact.contains('@')) {
+      _requireSms();
+      if (newPassword != null) throw const ApiIssue('phone_unavailable', 422);
+      final phone = normalizeMobile(contact);
+      final initial = generation;
+      final response = await _mobileRequest(() async {
+        final result = await auth('POST', 'verify', {
+          'phone': phone,
+          'token': smsCode(code),
+          'type': 'sms',
+        });
+        final access = result['access_token'];
+        final uid = access is String ? sessionSubject(access) : null;
+        if (uid == null || !confirmedMobile(result['user'], uid, phone)) {
+          throw const ApiIssue('sms_invalid_or_expired', 401);
+        }
+        return result;
+      });
+      if (initial != generation) throw const ApiIssue('session_changed', 409);
+      await useSession(response);
+      return;
+    }
     final result = await auth('POST', 'verify', {
-      (phone ? 'phone' : 'email'): contact,
+      'email': contact.trim(),
       'token': code.trim(),
-      'type': newPassword != null
-          ? 'recovery'
-          : phone
-          ? 'sms'
-          : 'email',
+      'type': newPassword != null ? 'recovery' : 'email',
     });
     if (newPassword != null) {
       await auth('PUT', 'user', {
@@ -109,6 +132,83 @@ class Session extends ChangeNotifier {
       }, bearer: result['access_token']);
     }
     await useSession(result);
+  }
+
+  void _requireSms() {
+    if (demo || !phoneEnabled) throw const ApiIssue('phone_unavailable', 422);
+  }
+
+  Future<T> _mobileRequest<T>(Future<T> Function() operation) async {
+    try {
+      return await operation();
+    } catch (error) {
+      throw smsIssue(error);
+    }
+  }
+
+  /// Linking uses the signed-in user's Auth session. A phone sign-in on an
+  /// unlinked number would create a different account with no memberships.
+  Future<void> linkMobile(String input, {String? code}) async {
+    _requireSms();
+    final phone = normalizeMobile(input);
+    final uid = person, bearer = token, initial = generation;
+    if (uid.isEmpty || bearer == null || sessionSubject(bearer) != uid) {
+      throw const ApiIssue('phone_reauthenticate', 401);
+    }
+    void stillSignedIn() {
+      if (person != uid || generation != initial || bearer != token) {
+        throw const ApiIssue('session_changed', 409);
+      }
+    }
+
+    await _mobileRequest(() async {
+      final current = await auth('GET', 'user', {}, bearer: bearer);
+      stillSignedIn();
+      if (current['id'] != uid || current['email_confirmed_at'] == null) {
+        throw const ApiIssue('phone_reauthenticate', 401);
+      }
+      if (confirmedMobile(current, uid, phone)) {
+        // A previous verification may have completed despite a lost response.
+        await _showMobileLinked();
+        return;
+      }
+      if (current['phone']?.toString().isNotEmpty == true) {
+        throw const ApiIssue('phone_already_registered', 409);
+      }
+      if (code == null) {
+        final pending = await auth('PUT', 'user', {
+          'phone': phone,
+        }, bearer: bearer);
+        stillSignedIn();
+        if (pending['id'] != uid) {
+          throw const ApiIssue('phone_link_failed', 409);
+        }
+        return;
+      }
+      final result = await auth('POST', 'verify', {
+        'phone': phone,
+        'token': smsCode(code),
+        'type': 'phone_change',
+      }, bearer: bearer);
+      stillSignedIn();
+      // Never adopt the identity returned for a pending phone change. Check the
+      // response and independently re-read the original authenticated account.
+      if (!confirmedMobile(result['user'], uid, phone)) {
+        throw const ApiIssue('phone_link_failed', 409);
+      }
+      final updated = await auth('GET', 'user', {}, bearer: bearer);
+      stillSignedIn();
+      if (!confirmedMobile(updated, uid, phone)) {
+        throw const ApiIssue('phone_link_failed', 409);
+      }
+      await _showMobileLinked();
+    });
+  }
+
+  Future<void> _showMobileLinked() async {
+    me = {...me!, 'phone_linked': true};
+    notifyListeners();
+    await io.writeLocal('identity', jsonEncode(me));
   }
 
   Future<void> useSession(Json result) async {
@@ -240,6 +340,7 @@ class Session extends ChangeNotifier {
   }
 
   Future<void> identity({bool renewSession = true}) async {
+    final linkedUser = me?['phone_linked'] == true ? person : null;
     try {
       me = await request('GET', '/me', renewSession: renewSession);
     } on ApiIssue catch (e) {
@@ -251,6 +352,9 @@ class Session extends ChangeNotifier {
         rethrow;
       }
     }
+    // The existing JWT predates a phone change until Auth rotates it. Retain
+    // only this UI hint for the same identity. It grants no permissions.
+    if (linkedUser == person) me?['phone_linked'] = true;
     language = me?['profile']?['locale'] ?? language;
     if (!developerDemo && me?['environment'] == 'demo') {
       throw const ApiIssue('field_server_required', 503);
@@ -487,6 +591,12 @@ class Session extends ChangeNotifier {
   }
 
   Future<Json> read(String path) async {
+    // Sharing consent, evidence and revocation state must be checked live.
+    if (path == '/capability-links' || path.endsWith('/experience')) {
+      final data = await request('GET', path);
+      offlineAt = null;
+      return data;
+    }
     final key = 'cache:$person:${me?['group']?['id']}:$path';
     try {
       final data = await request('GET', path);

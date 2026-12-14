@@ -11,6 +11,7 @@ import '../shared/forms.dart';
 import '../shared/ui.dart';
 import 'voice.dart';
 import 'onboarding.dart';
+import 'mobile_challenge.dart';
 
 class Utilities extends ConsumerStatefulWidget {
   final String page;
@@ -279,6 +280,8 @@ class _UtilitiesState extends ConsumerState<Utilities> with ApiActions {
         ),
         if (session.token != null) ...[
           ReadAloud(t('welcome'), label: 'audioPreview'),
+          if (session.phoneEnabled && !session.demo)
+            _LinkMobile(key: ValueKey(session.generation)),
           if (group != null)
             Panel(
               StackList([
@@ -474,6 +477,59 @@ class _UtilitiesState extends ConsumerState<Utilities> with ApiActions {
       p,
       StackList([...feedback, pane]),
       color: session.role == 'member' ? KoottuColors.plum : KoottuColors.green,
+    );
+  }
+}
+
+class _LinkMobile extends ConsumerStatefulWidget {
+  const _LinkMobile({super.key});
+
+  @override
+  ConsumerState<_LinkMobile> createState() => _LinkMobileState();
+}
+
+class _LinkMobileState extends ConsumerState<_LinkMobile> {
+  bool editing = false;
+  bool busy = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final session = ref.watch(sessionProvider);
+    final linked = session.me?['phone_linked'] == true;
+    if (linked) {
+      return Panel(
+        Row(
+          children: [
+            const Icon(Icons.verified_outlined, color: KoottuColors.green),
+            const SizedBox(width: 10),
+            Expanded(child: Text(tr(context, 'mobileLinked'))),
+          ],
+        ),
+        color: KoottuColors.leaf,
+      );
+    }
+    return Panel(
+      StackList([
+        subheading(context, 'mobileSignIn'),
+        Text(tr(context, 'linkMobileDetail')),
+        MobileChallenge(
+          active: editing,
+          onBusy: (value) => setState(() => busy = value),
+          send: (phone) => session.linkMobile(phone),
+          verify: (phone, code) => session.linkMobile(phone, code: code),
+        ),
+        if (editing)
+          TextButton(
+            onPressed: busy ? null : () => setState(() => editing = false),
+            child: Text(tr(context, 'cancel')),
+          )
+        else
+          OutlinedButton.icon(
+            icon: const Icon(Icons.add_call),
+            onPressed: () => setState(() => editing = true),
+            label: Text(tr(context, 'linkMobile')),
+          ),
+      ]),
     );
   }
 }
