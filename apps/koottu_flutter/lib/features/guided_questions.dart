@@ -135,7 +135,7 @@ class IntakeQuestion {
       AnswerKind.time => value is String && exactTime(value) == value,
       AnswerKind.choice => replies.containsKey(value),
       AnswerKind.contact =>
-        value is String && value.length <= 254 && contactFormat.hasMatch(value),
+        value is String && normalizeBuyerContact(value) == value,
       _ =>
         value is String && value.trim().isNotEmpty && value.runes.length <= 600,
     };
@@ -167,7 +167,7 @@ class IntakeQuestion {
             .where((entry) => entry.value.contains(lower))
             .firstOrNull
             ?.key,
-      AnswerKind.contact => lower,
+      AnswerKind.contact => normalizeBuyerContact(input),
       AnswerKind.unit =>
         mayBeCompound || uncertainUnit.hasMatch(value)
             ? null
@@ -360,9 +360,6 @@ const optionalSample = IntakeQuestion(
 );
 
 final questionByField = {for (final q in questions) q.field: q};
-final contactFormat = RegExp(
-  r'^(?:[^\s@]+@[^\s@]+\.[^\s@]+|\+[1-9][0-9]{7,14})$',
-);
 final compoundReply = RegExp(
   r'[;\n]|₹\s*\d|\b(?:rs\.?|inr)\s*\d|\d.*(?:packs?|portions?|pieces?|bags?|പാക്ക്|പീസ്)|'
   r'\b(?:advance|total|pickup|delivery|buyer|material|size|finish|sample|packaging|allerg\w*)\s*[:=]|'

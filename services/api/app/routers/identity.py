@@ -8,6 +8,7 @@ from .. import db as d, schemas as s
 from ..context import get, post
 from ..adapters import invite_email
 from ..adapters.verified_buyer import verify
+from ..domain.availability import confirmed_slots, withdraw_slots
 from ..receipts import seal
 from ..security import digest, opaque, fail
 from ..settings import phone_login_enabled
@@ -86,9 +87,7 @@ def team(c):
         ]
         if c.role == "leader"
         else [],
-        "availability": d.rows(c.db, d.availability, group_id=c.group)
-        if c.role == "leader"
-        else [],
+        "availability": confirmed_slots(c.db, c.group) if c.role == "leader" else [],
     }
 
 
@@ -122,7 +121,10 @@ def invite(c, b):
         if not re.fullmatch(r"\+91[6-9][0-9]{9}", b.email):
             fail(422, "invalid_mobile")
     token = opaque()
-    url = c.settings.portal + "/#/invite/" + token
+    # Android claims only /join. Keep the token in the browser fragment so
+    # neither a GET nor a link preview sends it to the web server.
+    entry = "/" if c.settings.mode == "demo" else "/join"
+    url = c.settings.portal + entry + "#/invite/" + token
     email_delivery = {}
     if send_email:
         message = invite_email.invitation_message(
@@ -172,6 +174,8 @@ def join(c, b):
     if b.decision == "accept":
         member = d.one(c.db, d.memberships, group_id=invite["group_id"], user_id=c.user)
         if member and member["status"] != "active":
+            # A departure on an older release may have left live slots behind.
+            withdraw_slots(c.db, invite["group_id"], c.user)
             d.update(c.db, d.memberships, member["id"], role=invite["role"], status="active")
         elif not member:
             d.insert(
@@ -281,6 +285,16 @@ def tasks(c):
     }
 
 
+@get("/me/tasks/{tid}", "leader", "member", "operator")
+def notification_task(c):
+    """Resolve one tapped notification without paging or acknowledging the task."""
+    task = c.local(d.tasks, c.params["tid"], assignee_id=c.user)
+    return {
+        key: task[key]
+        for key in ("id", "assignee_id", "group_id", "kind", "status", "order_id")
+    }
+
+
 @post("/tasks/{tid}/acknowledge", s.Body, "leader", "member", "operator")
 def acknowledge(c, b):
     task = c.local(d.tasks, c.params["tid"], assignee_id=c.user)
@@ -352,6 +366,7 @@ def manage_member(c, b):
     ):
         fail(409, "resolve_active_assignments")
     d.update(c.db, d.memberships, member["id"], status="inactive")
+    withdraw_slots(c.db, c.group, uid)
     from ..domain.experience import revoke_consent
 
     revoke_consent(c.db, c.group, uid)

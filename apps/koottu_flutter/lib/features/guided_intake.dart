@@ -306,7 +306,10 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
         draft.turns.add({
           'prompt': q.message(business),
           'reply': raw,
-          if (readback.length > 1) 'readback': readback.values.toList(),
+          if (readback.length > 1 ||
+              readback.containsKey('buyer_email') &&
+                  readback['buyer_email']!['value'] != raw)
+            'readback': readback.values.toList(),
         });
         reply.clear();
         draft.composerChoice = null;
@@ -709,7 +712,7 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
         _ => switch (q.kind) {
           AnswerKind.quantity => 'intakeWholeQuantity',
           AnswerKind.money => 'intakeAmountHint',
-          AnswerKind.contact => 'intakeAskContact',
+          AnswerKind.contact => 'intakeInvalidContact',
           AnswerKind.time => 'intakeTimeHint',
           _ => 'intakeClarify',
         },
@@ -829,13 +832,16 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
             child: TextField(
               key: const ValueKey('guided-composer'),
               controller: reply,
+              keyboardType: q.kind == AnswerKind.contact
+                  ? TextInputType.emailAddress
+                  : TextInputType.multiline,
               enabled: !busy,
               onChanged: (_) {
                 draft.composerChoice = null;
                 saveComposer();
               },
               minLines: 1,
-              maxLines: 2,
+              maxLines: q.kind == AnswerKind.contact ? 1 : 2,
               decoration: InputDecoration(labelText: text('intakeReply')),
             ),
           ),

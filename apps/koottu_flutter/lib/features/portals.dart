@@ -93,7 +93,11 @@ class _BuyerState extends ConsumerState<Buyer> with ApiActions {
           ),
           Panel(
             StackList([
-              figure(c, t('quantity'), '${f['quantity']} ${f['unit']}'),
+              figure(
+                c,
+                t('quantity'),
+                orderQuantity(c, f['quantity'], f['unit']),
+              ),
               figure(c, t('unitPrice'), money(f['unit_price_paise'])),
               figure(c, t('orderValue'), money(v['original_value_paise'])),
               figure(c, t('due'), f['due']),
@@ -125,7 +129,7 @@ class _BuyerState extends ConsumerState<Buyer> with ApiActions {
               figure(
                 c,
                 lot['name'],
-                '${lot['quantity']} ${f['unit']} · ${lot['terms']['finish'] ?? f['finish']}',
+                '${orderQuantity(c, lot['quantity'], f['unit'])} · ${lot['terms']['finish'] ?? f['finish']}',
               ),
           if (amend)
             Panel(
@@ -353,7 +357,11 @@ class _AssistState extends ConsumerState<AssistedPage> with ApiActions {
       StackList([
         ...feedback,
         if (!widget.consent) ...[
-          Image.asset('assets/assisted_v2.png', height: 160, fit: BoxFit.contain),
+          Image.asset(
+            'assets/assisted_v2.png',
+            height: 160,
+            fit: BoxFit.contain,
+          ),
           heading(c, 'assistedMode'),
           Text(t('assistIntro')),
           Panel(

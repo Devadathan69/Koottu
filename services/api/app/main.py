@@ -9,12 +9,13 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import db as d, schemas as s
+from .app_links import android_associations
 from .context import api
 from .routers import experience, finance, payouts  # noqa: F401
 from .routers import agent, assisted, changes, exports, identity, media, orders, production  # noqa: F401
@@ -125,6 +126,18 @@ def create_app(settings=None):
     @app.exception_handler(IntegrityError)
     async def conflict(request, exc):
         return error(request, 409, "constraint_conflict")
+
+    @app.get("/join", include_in_schema=False)
+    def invitation_fallback():
+        # A redirect without a fragment preserves the invitation on the client.
+        # The browser then continues on the normal hash router at the root.
+        return RedirectResponse(
+            "/", status_code=302, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+        )
+
+    @app.get("/.well-known/assetlinks.json", include_in_schema=False)
+    def asset_links(request: Request):
+        return android_associations(config, request.url.hostname)
 
     @app.get("/health")
     def health():

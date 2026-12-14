@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../core/language.dart';
+import '../core/phone.dart';
 import '../core/session.dart';
 import 'ui.dart';
 
@@ -66,6 +67,7 @@ class _FormState extends State<_Form> {
         'money' => parsePaise(v),
         'int' => int.parse(normalizeDigits(v)),
         'bool' => v == 'yes',
+        'buyerContact' => normalizeBuyerContact(v),
         _ => v,
       };
     }
@@ -149,10 +151,16 @@ class _FormState extends State<_Form> {
                   maxLength: f.maxLength,
                   decoration: InputDecoration(
                     labelText: tr(c, f.label),
-                    helperText: f.kind == 'date' ? 'YYYY-MM-DD' : null,
+                    helperText: switch (f.kind) {
+                      'date' => 'YYYY-MM-DD',
+                      'buyerContact' => tr(c, 'intakeContactHint'),
+                      _ => null,
+                    },
+                    helperMaxLines: 4,
+                    errorMaxLines: 4,
                   ),
                   keyboardType: switch (f.kind) {
-                    'email' => TextInputType.emailAddress,
+                    'email' || 'buyerContact' => TextInputType.emailAddress,
                     'money' || 'int' => const TextInputType.numberWithOptions(
                       decimal: true,
                     ),
@@ -161,6 +169,10 @@ class _FormState extends State<_Form> {
                   validator: (raw) {
                     final v = raw?.trim() ?? '';
                     if (v.isEmpty) return f.required ? tr(c, 'required') : null;
+                    if (f.kind == 'buyerContact' &&
+                        normalizeBuyerContact(v) == null) {
+                      return tr(c, 'intakeInvalidContact');
+                    }
                     final limit = f.maxLength;
                     if (limit != null && v.runes.length > limit) {
                       return tr(c, 'invalidValue');
@@ -214,6 +226,30 @@ class _FormState extends State<_Form> {
       FilledButton(onPressed: save, child: Text(tr(c, widget.submit))),
     ],
   );
+}
+
+// Store the same contact as verified sign-in. Never prepend +91 to an email
+// or to an existing buyer's explicit international E.164 number.
+String? normalizeBuyerContact(String raw) {
+  final value = raw.trim();
+  if (value.length > 254) return null;
+  if (value.contains('@')) {
+    return RegExp(r'^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$').hasMatch(value)
+        ? value.toLowerCase()
+        : null;
+  }
+  final number = normalizeDigits(value);
+  if (number.startsWith('+') && !number.startsWith('+91')) {
+    return RegExp(r'^\+[1-9][0-9]{7,14}$').hasMatch(number) ? number : null;
+  }
+  if (!RegExp(r'^[+(0-9][0-9() \t\u00a0-]*[0-9)]$').hasMatch(number)) {
+    return null;
+  }
+  try {
+    return normalizeMobile(number);
+  } on ApiIssue {
+    return null;
+  }
 }
 
 String normalizeDigits(String input) => String.fromCharCodes(

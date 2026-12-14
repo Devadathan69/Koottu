@@ -178,7 +178,7 @@ def test_invitation_email_retries_safely_and_requires_the_invited_contact(
     assert message["from"] == "Koottu <sender@test.invalid>"
     assert "Meals &amp; &lt;Crafts&gt;" in message["html"]
     url = next(line for line in message["text"].splitlines() if line.startswith("https://"))
-    assert url.startswith("https://test.invalid/#/invite/")
+    assert url.startswith("https://test.invalid/join#/invite/")
     assert url in message["html"]
     with Session(engine) as session:
         sent = db.one(session, db.invites, id=invite["id"])
@@ -205,7 +205,7 @@ def test_whatsapp_and_revoked_email_invitations_do_not_send_mail(invitation_grou
     leader("POST", f"/invites/{email['id']}/revoke", {}, group=group)
     leader("POST", path, {"email": "+919999999999", "delivery": "whatsapp"}, 422, group=group)
     whatsapp = leader("POST", path, {"email": contact, "delivery": "whatsapp"}, group=group)
-    assert whatsapp["url"] == f"https://test.invalid/#/invite/{whatsapp['invite']}"
+    assert whatsapp["url"] == f"https://test.invalid/join#/invite/{whatsapp['invite']}"
     assert not deliver_invitation(engine, settings)
     with Session(engine) as session:
         revoked = db.one(session, db.invites, id=email["id"])
@@ -275,7 +275,7 @@ def test_phone_only_consent_and_contact_bound_membership(field, monkeypatch):
     member, _ = new(phone=contact[1:], subject=before["profile"]["id"])
     consent(member)
     invited = leader("POST", f"/groups/{group}/invites", {"delivery": "whatsapp", "email": contact})
-    assert invited["url"].endswith("/#/invite/" + invited["invite"])
+    assert invited["url"].endswith("/join#/invite/" + invited["invite"])
     assert contact[1:] not in invited["url"]
     with Session(web.app.state.engine) as session:
         row = db.one(session, db.invites, id=invited["id"])
@@ -488,6 +488,23 @@ def test_inbox_pages_and_account_wide_device_ownership(field):
     assert sorted(row["id"] for row in first["items"] + second["items"]) == sorted(ids[:38])
     assert len(lead("GET", "/me/tasks?view=history", group=group)["items"]) == 4
     lead("GET", "/me/tasks?view=active&after=" + other_id, status=404, group=group)
+    # A push can target an item outside the first page. Tapping it must never
+    # acknowledge it or resolve another group's or another person's task.
+    task_id = second["items"][-1]["id"]
+    task = lead("GET", f"/me/tasks/{task_id}", group=group)
+    assert task == {
+        "id": task_id, "assignee_id": owner, "group_id": group,
+        "kind": "notification", "status": "open", "order_id": None,
+    }
+    assert lead("GET", f"/me/tasks/{task_id}", group=group) == task
+    lead("GET", f"/me/tasks/{task_id}", status=404, group=another)
+    lead("GET", f"/me/tasks/{other_id}", status=404, group=group)
+    with Session(web.app.state.engine) as tx, tx.begin():
+        wrong_owner = db.insert(
+            tx, db.tasks, group_id=group, assignee_id=other, kind="notification",
+            status="open", due_at=when, dedupe_key=str(uuid4()),
+        )
+    lead("GET", f"/me/tasks/{wrong_owner}", status=404, group=group)
     device = {"token": "test-phone-" + str(uuid4())}
     lead("POST", "/devices/register", device, group=group)
     outsider("POST", "/devices/unregister", device, group=other_group)

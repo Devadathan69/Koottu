@@ -122,6 +122,7 @@ def group_export(c):
 @post("/me/removal", s.Removal)
 def remove_account(c, b):
     from ..adapters.verified_buyer import verify
+    from ..domain.availability import withdraw_slots
     from ..domain.experience import revoke_consent
 
     verify(c)
@@ -136,6 +137,7 @@ def remove_account(c, b):
             fail(409, "another_leader_required")
     for membership in c.members:
         d.update(c.db, d.memberships, membership["id"], status="inactive")
+        withdraw_slots(c.db, membership["group_id"], c.user)
         revoke_consent(c.db, membership["group_id"], c.user)
         c.emit(membership["group_id"], membership["id"], "account_removal_requested")
     c.db.execute(d.devices.delete().where(d.devices.c.user_id == c.user))

@@ -56,3 +56,53 @@ test('the offline shell caches only public files and survives disconnection', as
   assert.ok((await (await serve('sqlite3.wasm')).arrayBuffer()).byteLength > 700000);
 });
 
+test('notification taps send only task IDs to the signed-in inbox', async () => {
+  const origin = 'https://koottu.example';
+  const id = 'eb0d725b-11f9-4acc-94f0-a3fa5b266d6c';
+  const handlers = {};
+  let pending, notification, closed = 0, focused = 0;
+  const windows = [];
+  const opened = [];
+  const worker = {
+    URL,
+    self: {
+      location: {origin},
+      addEventListener(type, handler) { handlers[type] = handler; },
+      registration: { async showNotification(title, options) { notification = options; } },
+    },
+    clients: {
+      matchAll: async () => windows,
+      openWindow: async url => opened.push(url),
+    },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../web/firebase-messaging-sw.js'), 'utf8'), worker);
+  async function fire(type, payload) {
+    pending = null;
+    handlers[type]({...payload, waitUntil(promise) { pending = promise; }});
+    assert.ok(pending);
+    await pending;
+  }
+  const tap = data => fire('notificationclick', {notification: {data, close() { closed++; }}});
+  await fire('push', {data: {json: () => ({data: {task_id: id, url: 'https://untrusted.invalid/', name: 'Private buyer'}})}});
+  assert.equal(notification.tag, 'koottu-' + id);
+  assert.deepEqual(Object.keys(notification.data), ['task_id']);
+  assert.doesNotMatch(JSON.stringify(notification), /Private buyer|untrusted/);
+  await tap(notification.data);
+  const target = origin + '/#/inbox?task=' + id;
+  assert.deepEqual(opened, [target]);
+  const navigated = [];
+  windows.push({url: origin + '/#/member/work', async navigate(url) {
+    navigated.push(url);
+    return {focus() { focused++; }};
+  }});
+  await tap(notification.data);
+  await tap({task_id: id + '&next=/orders/new'});
+  await tap(undefined);
+  assert.deepEqual(navigated, [target, origin + '/#/inbox', origin + '/#/inbox']);
+  assert.equal(focused, 3);
+  assert.equal(closed, 4);
+  windows[0].navigate = async () => { throw Error('closed tab'); };
+  await tap(notification.data);
+  assert.deepEqual(opened, [target, target]);
+});
+

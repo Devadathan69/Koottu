@@ -1,0 +1,5 @@
+project_id = "koottu"
+
+# Supabase Auth signs the raw POST with Standard Webhooks, without a user JWT.
+[functions.koottu-sms]
+verify_jwt = false

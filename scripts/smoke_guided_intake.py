@@ -63,7 +63,13 @@ class BrowserFixture:
                 pass
 
             def do_GET(self):
-                if self.path.startswith("/v1/"):
+                if self.path == "/join":
+                    response = fixture.client.get("/join", follow_redirects=False)
+                    assert response.status_code == 302 and response.headers["location"] == "/"
+                    self.send_response(302)
+                    self.send_header("Location", response.headers["location"])
+                    self.end_headers()
+                elif self.path.startswith("/v1/"):
                     self.api()
                 else:
                     super().do_GET()
@@ -274,10 +280,11 @@ def catering(page, fixture):
     see(page, "Change Quantity from 50 Packs to 60 Packs?")
     click(page, "Apply change")
     answer(page, "What is the buyer’s name?", "Anita")
-    answer(page, "Enter the buyer’s email or phone with country code.", "food-buyer@example.test")
+    answer(page, "Enter the buyer’s 10-digit mobile number or email.", "98765 43210")
     answer(page, "When and how should the balance be paid?", "Balance on delivery")
     answer(page, "What should match the buyer’s request at handover?", "Hot at handover")
     fields = finish(page, fixture, "60 Packs × ₹180 = ₹10,800")
+    assert fields["buyer_email"] == "+919876543210"
     assert fields["advance_paise"] == 200000 and fields["quantity"] == 60
     assert "Time: 12:30" in fields["criteria"] and fields["finish"] == "Sealed boxes"
     assert fields["material"] == "Not specified"
@@ -299,7 +306,7 @@ def bags(page, fixture):
     see(page, "Delivery or pickup?")
     choose(page, "Pickup")
     answer(page, "What is the buyer’s name?", "Tote Buyer")
-    answer(page, "Enter the buyer’s email or phone with country code.", "tote-buyer@example.test")
+    answer(page, "Enter the buyer’s 10-digit mobile number or email.", "tote-buyer@example.test")
     see(page, "How much advance did the buyer promise?")
     click(page, "Not decided yet")
     answer(page, "When and how should the balance be paid?", "Balance at pickup")

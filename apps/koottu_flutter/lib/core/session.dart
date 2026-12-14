@@ -691,6 +691,16 @@ class Session extends ChangeNotifier {
             .toIso8601String(),
       });
       if (await io.replaceLocal(localKey, previous, sending) != 1) continue;
+      // A restart or a background retry can finish while the queue is open.
+      // Publish only persisted changes for the active owner and group.
+      Future<void> finish() async {
+        final result = jsonEncode(item);
+        final saved = await io.replaceLocal(localKey, sending, result);
+        if (saved == 1 && result != previous && prefix == _queuePrefix) {
+          notifyListeners();
+        }
+      }
+
       bool offline = false;
       try {
         if (item['kind'] == 'draft') {
@@ -714,7 +724,7 @@ class Session extends ChangeNotifier {
           final recording = await draft(item['draft']);
           if (recording['key'] != item['id'] || recording['bytes'] == null) {
             item['state'] = 'superseded';
-            await io.replaceLocal(localKey, sending, jsonEncode(item));
+              await finish();
             continue;
           }
           final file = await upload(
@@ -779,7 +789,7 @@ class Session extends ChangeNotifier {
         item['reason'] = e.code;
       }
       if (prefix != _queuePrefix) return;
-      await io.replaceLocal(localKey, sending, jsonEncode(item));
+      await finish();
       if (offline) break;
     }
   }

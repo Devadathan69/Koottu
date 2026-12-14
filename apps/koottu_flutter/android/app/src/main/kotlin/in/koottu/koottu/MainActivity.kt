@@ -1,5 +1,6 @@
 package `in`.koottu.koottu
 
+import android.content.Intent
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -14,6 +15,20 @@ class MainActivity : FlutterActivity() {
     private var ready = false
     private var pending: MethodChannel.Result? = null
     private var utterance: String? = null
+
+    private fun invitation(source: Intent): String? {
+        if (source.action != Intent.ACTION_VIEW) return null
+        return InvitationLink.route(getString(R.string.koottu_invite_host), source.dataString)
+    }
+
+    override fun getInitialRoute(): String = invitation(intent) ?: "/"
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val route = invitation(intent) ?: return
+        setIntent(intent)
+        flutterEngine?.navigationChannel?.pushRouteInformation(route)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

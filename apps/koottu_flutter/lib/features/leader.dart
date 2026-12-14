@@ -122,6 +122,7 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
   Widget orderCard(Json o) {
     final c = context;
     final qty = o['quantity'] as int?;
+    final quantity = orderQuantity(c, qty, o['unit']);
     final done = o['completed'] as int;
     final focus = GoRouterState.of(c).uri.queryParameters['focus'];
     final destination = '/orders/${o['id']}';
@@ -131,7 +132,7 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
     return Semantics(
       button: true,
       label:
-          "${o['title']}, ${qty ?? '–'} ${o['unit'] ?? ''}, ${tr(c, o['status'])}, $done ${tr(c, 'qualityAccepted')}",
+          "${o['title']}, $quantity, ${tr(c, o['status'])}, $done ${tr(c, 'qualityAccepted')}",
       onTap: open,
       excludeSemantics: true,
       child: InkWell(
@@ -160,10 +161,7 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
                 child: StackList([
                   Text(o['title'], style: Theme.of(c).textTheme.titleMedium),
                   Text(
-                    [
-                      if (qty != null) '$qty ${o['unit'] ?? ''}',
-                      tr(c, o['status']),
-                    ].join(' · '),
+                    [if (qty != null) quantity, tr(c, o['status'])].join(' · '),
                   ),
                   if (qty != null)
                     LinearProgressIndicator(

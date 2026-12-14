@@ -61,7 +61,16 @@ To send from Koottu's domain, verify a sending domain in a transactional email p
 
 ### Group invitations
 
-Under **Team → Invite a member**, enter the invitee’s email and choose **Email** or **WhatsApp**. The email option queues a message for the worker. The Team list shows when Resend accepts the message or when sending fails. For WhatsApp, open the prepared message and choose the contact to send it to. The invitee signs in with the contact you specified, then accepts the invitation. Leaders can revoke pending invitations and links expire after 48 hours.
+Under **Team → Invite a member**, choose **Email** or **WhatsApp**. Email delivery requires an email address. For WhatsApp, use the member's verified email or an Indian mobile number when SMS is enabled, then send the prepared message to the intended contact. The member must sign in with the invited contact and explicitly accept. A leader can revoke a pending invitation. Links expire after 48 hours.
+
+#### Android invitation links
+
+The field app creates links of the form `https://<portal>/join#/invite/<code>`. Only the exact HTTPS path `/join` is registered with Android. An installed, verified app opens the invitation on launch or while running. In a browser, `/join` redirects to the normal web app and retains the fragment. The invitation code stays out of HTTP request paths. Older `/#/invite/<code>` links still work on the web. Buyer reviews, capability cards and sign-in pages remain web links.
+
+1. Use the same HTTPS origin for the Android build environment's `API_BASE_URL` and the server's `BUYER_PORTAL_BASE_URL`. The staging host `koottu-staging.devadathan.cv` includes its pilot signing certificate fingerprint only when `KOOTTU_ENV=staging`.
+2. For another release certificate, configure `KOOTTU_ANDROID_CERT_SHA256` in the API runtime environment. Use the public SHA-256 fingerprint from the installed APK signing certificate. The value overrides the staging default and accepts comma-separated fingerprints during rotation. An empty or malformed override disables association. Never upload a private key to the web server.
+3. Confirm `https://<portal>/.well-known/assetlinks.json` returns HTTP 200, JSON, package `in.koottu.koottu` and the matching SHA-256 fingerprint directly. On a connected Android 12+ test phone with the signed APK installed, check `adb shell pm get-app-links in.koottu.koottu` for the verified domain. See [Android App Link verification](https://developer.android.com/training/app-links/verify-applinks) for retesting after a certificate change.
+4. Tap fresh test invitations with Koottu closed and open. Confirm sign-in, consent if required, and explicit acceptance. Try a different account and a revoked link. Repeat in a browser without Koottu installed. Keep real invitation codes out of logs and shared screenshots.
 
 ## 2. Database and environment preparation
 

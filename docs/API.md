@@ -22,10 +22,16 @@ Ordinary JSON responses wrap `data`, `version` and `request_id`. Errors include 
 | Change Ripple | POST `/orders/{oid}/changes`, `/changes/{cid}/analyze`, `/changes/{cid}/approve`, `/changes/{cid}/apply`. A declined change can be reviewed at POST `/changes/{cid}/retain-terms`. Approved receipt available to the leader at GET `/changes/{cid}/receipt.txt` |
 | Accounts | GET `/members/me/accounts`. POST `/orders/{oid}/payments`, `/payments/{pid}/record-evidence`, `/corrections`, `/corrections/{cid}/resolve`, `/orders/{oid}/settlements`, `/settlements/{sid}/approve` |
 | Assistance | POST or GET `/assist/sessions`. POST `/assist/sessions/{sid}/respond` and `/assist/sessions/{sid}/drafts`. GET `/assist/sessions/{sid}/account` and `/me/assisted-drafts` |
-| Worklist and tools | GET `/me/tasks`, `/agent/tools`. POST `/tasks/{tid}/acknowledge`, `/agent/actions`, `/devices/register`, `/devices/unregister`. WhatsApp preparation creates a user-reviewed draft. User-reported sharing has a separate command |
+| Worklist and tools | GET `/me/tasks`, `/me/tasks/{tid}`, `/agent/tools`. POST `/tasks/{tid}/acknowledge`, `/agent/actions`, `/devices/register`, `/devices/unregister`. WhatsApp preparation creates a user-reviewed draft. User-reported sharing has a separate command |
 | Speech and media | POST `/media/upload-intent`, PUT bytes to `/media/{mid}/content`, GET `/media/{mid}/read-url`. POST `/speech/transcribe`, `/speech/speak` |
 
 Group creation accepts an optional `business_type` of up to 80 characters. The active group's type is available in `GET /me`. A leader can update it with `{"business_type":"Catering"}` or clear it with `{"business_type":null}`.
+
+## Notification taps
+
+Push messages carry a task ID and a generic reminder. Android and web open the same inbox route. After sign-in and consent, the app looks up `GET /v1/me/tasks/{tid}` under the active group. Only the assignee in that group can resolve it. An unavailable task or a completed reminder falls back to the inbox. Opening a notification never changes groups, marks a task done or approves work.
+
+To check delivery, register a test device, allow notifications and check quiet hours. With the member app in the background, send an assignment from a separate leader session. Tap the OS notification and confirm that My Work opens and the task remains in the inbox. Repeat with a new assignment after swiping the app away. Use a separate test account to check that an old notification cannot open someone else's work. Record browser and Android results separately.
 
 ## Example buyer decision
 

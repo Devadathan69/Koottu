@@ -18,6 +18,9 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - run: pip install -r infra/requirements-dev.txt
+      - uses: actions/setup-node@v4
+        with: {node-version: '24'}
+      - run: node --test supabase/tests/koottu_sms.test.mjs
       - run: ruff check services fixtures scripts db
       - name: Create isolated CI roles
         env: {PGPASSWORD: ci_only}

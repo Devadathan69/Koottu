@@ -1,11 +1,10 @@
-from datetime import date
-
 import sqlalchemy as sa
 
 from .. import db as d, schemas as s
 from ..adapters import language
 from ..context import get, post, register
 from ..domain import experience, guided_intake
+from ..domain.availability import confirmed_slots
 from ..domain.engines import quote, feasibility
 from ..security import fail
 from ..domain.batches import lots, choose
@@ -114,7 +113,11 @@ def order_detail(c):
     }
     result["batches"] = lots(c, o) if o["revision"] else []
     if o["revision"]:
-        result["experience"] = stage_experience(c, o)
+        stage_data = stage_capacity(c, o)
+        result["experience"] = stage_experience(c, stage_data)
+        # Show current feasibility before production without mutating the saved plan.
+        if result["plan"] and result["quote"] and o["status"] in ("quoted", "agreed"):
+            result["plan"]["result"] = plan_result(c, o, result["plan"]["inputs"], stage_data)
     for key, t in (
         ("assignments", d.assignments),
         ("samples", d.samples),
@@ -305,15 +308,11 @@ def stage_capacity(c, o):
     fields = c.spec(o)["fields"]
     due = fields["due"]
     stage = limiting_stage(fields)
-    slots = [
-        r
-        for r in d.rows(c.db, d.availability, group_id=c.group, status="confirmed")
-        if date.today().isoformat() <= r["day"] <= due and stage in r["skills"]
-    ]
     caps = {}
     committed = {}
-    for slot in slots:
-        caps[slot["member_id"]] = caps.get(slot["member_id"], 0) + slot["capacity"]
+    for slot in confirmed_slots(c.db, c.group, through=due):
+        if stage in slot["skills"]:
+            caps[slot["member_id"]] = caps.get(slot["member_id"], 0) + slot["capacity"]
     for a in d.rows(c.db, d.assignments, group_id=c.group, operation=stage, status="accepted"):
         if a["order_id"] != o["id"] and a["due"] <= due:
             other = c.local(d.orders, a["order_id"])
@@ -326,15 +325,15 @@ def stage_capacity(c, o):
     return stage, caps, committed
 
 
-def capacity(c, o):
-    _, caps, committed = stage_capacity(c, o)
+def capacity(c, o, stage_data=None):
+    _, caps, committed = stage_data or stage_capacity(c, o)
     if not caps:
         return None
     return sum(max(0, v - committed.get(uid, 0)) for uid, v in caps.items())
 
 
-def stage_experience(c, o):
-    stage, caps, committed = stage_capacity(c, o)
+def stage_experience(c, stage_data):
+    stage, caps, committed = stage_data
     orders = {}
     for row in experience.current(c.db, c.group):
         if row["active"] and row["skill"] == stage:
@@ -350,7 +349,7 @@ def stage_experience(c, o):
     return {"skill": stage, "workers": workers}
 
 
-def plan_result(c, o, inputs):
+def plan_result(c, o, inputs, stage_data=None):
     q = latest(c, d.quotes, o)
     if not q:
         fail(409, "quote_required")
@@ -374,7 +373,7 @@ def plan_result(c, o, inputs):
         receipts,
         inputs.get("promised_advance_paise"),
         inputs.get("material_due_paise"),
-        capacity(c, o),
+        capacity(c, o, stage_data),
         inputs.get("material_ready"),
         inputs.get("equipment_ready"),
         inputs.get("deadline_checked"),

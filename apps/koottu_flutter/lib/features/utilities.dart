@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../core/language.dart';
+import '../core/notification_route.dart';
 import '../core/session.dart';
 import '../core/theme.dart';
 import '../shared/forms.dart';
@@ -169,18 +170,10 @@ class _UtilitiesState extends ConsumerState<Utilities> with ApiActions {
                   if (task['summary'] != null)
                     for (final e in (task['summary'] as Map).entries)
                       figure(c, t(e.key), e.value),
-                  if (task['order_id'] != null)
+                  if (taskDestination(session.role, task)
+                      case final String location)
                     TextButton(
-                      onPressed: () {
-                        if (task['kind'].toString().startsWith('assistance') ||
-                            task['kind'] == 'assisted_draft_prepared') {
-                          c.push('/consent');
-                        } else if (api.role == 'leader') {
-                          c.push('/orders/${task['order_id']}');
-                        } else {
-                          c.push('/member/work');
-                        }
-                      },
+                      onPressed: () => c.push(location),
                       child: Text(t('open')),
                     ),
                   if (task['status'] != 'done')
@@ -220,6 +213,7 @@ class _UtilitiesState extends ConsumerState<Utilities> with ApiActions {
       ]);
     } else if (p == 'sync') {
       pane = FutureBuilder<List<Json>>(
+        key: ValueKey(session.generation),
         future: api.queue(),
         builder: (c, s) => StackList([
           Text(t('syncHint')),

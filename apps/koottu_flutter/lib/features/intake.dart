@@ -224,6 +224,7 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
         Input(
           field.key,
           field.value,
+          kind: field.key == 'buyer_email' ? 'buyerContact' : 'text',
           initial: extracted[field.key]?.toString() ?? '',
         ),
       Input(

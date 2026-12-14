@@ -1,7 +1,8 @@
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
 Email = Annotated[
@@ -22,6 +23,32 @@ Contact = Annotated[
         max_length=254,
     ),
 ]
+LOCAL_DIGITS = str.maketrans("൦൧൨൩൪൫൬൭൮൯०१२३४५६७८९", "01234567890123456789")
+
+
+def normalize_buyer_contact(value):
+    """Match India-only mobile entry while keeping verified international buyers."""
+    if not isinstance(value, str):
+        return value
+    value = value.strip()
+    if "@" in value:
+        if "," in value or ";" in value:
+            raise ValueError("Provide one buyer contact.")
+        return value
+    number = value.translate(LOCAL_DIGITS)
+    if number.startswith("+") and not number.startswith("+91"):
+        # Keep existing E.164 contacts. They are still validated by Contact.
+        return number
+    if len(number) > 254 or not re.fullmatch(r"[+(0-9][0-9() \t\u00a0-]*[0-9)]", number):
+        raise ValueError("Invalid mobile number.")
+    compact = re.sub(r"[()\s-]", "", number)
+    match = re.fullmatch(r"(?:\+?91|0)?([6-9][0-9]{9})", compact)
+    if not match:
+        raise ValueError("Invalid mobile number.")
+    return "+91" + match[1]
+
+
+BuyerContact = Annotated[Contact, BeforeValidator(normalize_buyer_contact)]
 Qty = Annotated[int, Field(strict=True, gt=0, le=10000000)]
 Money = Annotated[int, Field(strict=True, ge=0, le=10**12)]
 PosMoney = Annotated[int, Field(strict=True, gt=0, le=10**12)]
@@ -110,7 +137,7 @@ class Extract(Version):
 class Fields(Body):
     product: Text
     buyer_name: Text
-    buyer_email: Contact
+    buyer_email: BuyerContact
     quantity: Qty
     unit: Text
     unit_price_paise: PosMoney
@@ -131,7 +158,7 @@ class Confirm(Version):
 
 class GuidedAnswers(Body):
     buyer_name: Text | None = None
-    buyer_email: Contact | None = None
+    buyer_email: BuyerContact | None = None
     product: Text | None = None
     quantity: Qty | None = None
     unit: Text | None = None

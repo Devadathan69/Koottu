@@ -184,6 +184,56 @@ Json foodDraft([Json extra = const {}]) => {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('buyer numbers use one +91 and retain email or verified E.164', () {
+    final contact = questionByField[AnswerField.contact]!;
+    Object? parse(String value) => contact.direct(value, mayBeCompound: false);
+    for (final value in [
+      '9876543210',
+      '09876543210',
+      '91 98765-43210',
+      '+91 (98765) 43210',
+      '൯൮൭൬൫൪൩൨൧൦',
+      '९८७६५४३२१०',
+    ]) {
+      expect(parse(value), '+919876543210');
+    }
+    expect(parse(' Buyer+tag@EXAMPLE.org '), 'buyer+tag@example.org');
+    expect(parse('+12025550100'), '+12025550100');
+    for (final value in [
+      '1234567890',
+      '+911234567890',
+      '+91+919876543210',
+      '98765432101',
+      '9876543210; buyer@example.org',
+      '9876543210 or 9876543211',
+    ]) {
+      expect(parse(value), isNull);
+    }
+  });
+
+  testWidgets(
+    'a buyer mobile is normalized before saving or switching to manual entry',
+    (tester) async {
+      final session = IntakeSession();
+      final draft = foodDraft();
+      (draft['answers'] as Json).remove('buyer_email');
+      await session.saveDraft('order', {'key': 'test-buyer', 'guided': draft});
+      await showIntake(tester, session, const Size(390, 820));
+      expect(find.textContaining('We add +91'), findsOneWidget);
+      await reply(tester, '98765 43210');
+      expect(session.interpretations, isEmpty);
+      final saved = (await session.draft('order'))['guided'];
+      expect(saved['answers']['buyer_email'], '+919876543210');
+      expect(find.textContaining('+919876543210'), findsOneWidget);
+      await tap(tester, 'Enter manually');
+      expect(
+        (await session.draft('order'))['extracted']['buyer_email'],
+        '+919876543210',
+      );
+      expect(session.writes, isEmpty);
+    },
+  );
+
   test('relevance, dependencies, already-filled fields and Other', () {
     expect(businessDefault('Restaurant and catering'), Business.food);
     expect(businessDefault('Bag making'), Business.bags);

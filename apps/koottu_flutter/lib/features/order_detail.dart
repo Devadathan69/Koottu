@@ -243,7 +243,7 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
     final amended = change?['impact'];
     final message = [
       o['title'],
-      "${spec['quantity']} ${spec['unit']} · ${spec['finish']} · $unitPrice / ${spec['unit']} · ${spec['due']}",
+      "${orderQuantity(context, spec['quantity'], spec['unit'])} · ${spec['finish']} · $unitPrice / ${orderUnit(context, spec['unit'])} · ${spec['due']}",
       if (amended != null)
         "${amended['proposed_finish']} · ${money(amended['revised_value_paise'])} · ${amended['revised_due']}",
       t('reviewTerms'),
@@ -327,8 +327,16 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
               t('projectedGap'),
               money(plan['projected_gap_paise']),
             ),
-            figure(context, t('capacity'), plan['confirmed_capacity']),
-            figure(context, t('unconfirmed'), plan['unconfirmed_capacity']),
+            figure(
+              context,
+              t('capacity'),
+              orderQuantity(context, plan['confirmed_capacity'], f['unit']),
+            ),
+            figure(
+              context,
+              t('unconfirmed'),
+              orderQuantity(context, plan['unconfirmed_capacity'], f['unit']),
+            ),
             for (final option in plan['options']) Text('• ${t(option)}'),
           ], gap: 3),
           color: plan['status'] == 'confirmed'
@@ -391,7 +399,7 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
   Map<String, String> lotNames(Json o) => {
     for (final b in o['batches'])
       b['id']:
-          '${b['counts']['name'] ?? b['id'].toString().substring(0, 8)} · ${b['quantity']} ${o['spec']['fields']['unit']}',
+          '${b['counts']['name'] ?? b['id'].toString().substring(0, 8)} · ${orderQuantity(context, b['quantity'], o['spec']['fields']['unit'])}',
   };
   Widget production(Json o) {
     return StackList([
@@ -416,7 +424,7 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
         Panel(
           StackList([
             Text(
-              '${t(a['operation'])} · ${a['quantity']} ${o['spec']['fields']['unit']}',
+              '${t(a['operation'])} · ${orderQuantity(context, a['quantity'], o['spec']['fields']['unit'])}',
               style: Theme.of(context).textTheme.titleMedium,
             ),
             Text('${t(a['status'])} · ${a['due']} · ${money(a['rate_paise'])}'),
@@ -894,7 +902,7 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
                         style: Theme.of(c).textTheme.titleMedium,
                       ),
                       Text(
-                        "${f['quantity']} ${f['unit']} · ${money(f['unit_price_paise'])}",
+                        "${orderQuantity(c, f['quantity'], f['unit'])} · ${money(f['unit_price_paise'])}",
                       ),
                       Text(f['finish']),
                       Text(f['due']),

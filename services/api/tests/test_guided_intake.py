@@ -129,6 +129,45 @@ def test_local_rules_preserve_inr_totals_and_distinguish_zero_advance(person, mo
     }
 
 
+def test_buyer_contact_is_local_and_requires_one_complete_value(person, monkeypatch):
+    lead = person("leader")
+    monkeypatch.setattr(llm, "call", lambda *args: pytest.fail("Contact sent to provider"))
+    for raw in (
+        "9876543210", "98765-43210", "09876543210", "91 98765 43210",
+        "+91 (98765) 43210", "൯൮൭൬൫൪൩൨൧൦", "९८७६५४३२१०",
+    ):
+        assert values(turn(lead, "buyer_email", raw)) == {"buyer_email": "+919876543210"}
+    for raw in ("Email+Orders@Example.org", "advance500@example.org", "+12025550100"):
+        assert values(turn(lead, "buyer_email", raw)) == {"buyer_email": raw.lower()}
+    for bad in (
+        "1234567890", "+91 1111111111", "+9198765432101", "+91+919876543210",
+        "9876543210 or 9876543211", "9876543210; test@invalid.example", "987654321", "not 9876543210",
+    ):
+        result = turn(lead, "buyer_email", bad)
+        assert not values(result) and "buyer_email" in result["ambiguities"]
+
+
+def test_contact_in_mixed_reply_is_redacted_and_separate_from_amounts(person, monkeypatch):
+    def extract(system, message, tools, choice):
+        assert "९८७६५" not in message["reply"] and "43210" not in message["reply"]
+        assert "buyer_email" not in message["known"]
+        return facts()
+
+    monkeypatch.setattr(llm, "call", extract)
+    leader = person("leader")
+    old = {"buyer_email": "9123456789"}
+    result = turn(
+        leader, "quantity", "phone: +91 (९८७६५) 43210; 20 packs; delivery 2026-12-24", old
+    )
+    assert values(result) == {
+        "quantity": 20, "unit": "pack", "delivery_method": "delivery", "due": "2026-12-24"
+    }
+    assert values(result, "corrections") == {"buyer_email": "+919876543210"}
+    result = turn(leader, "quantity", "buyer: Anu; 20 packs; advance 6000000000")
+    assert "buyer_email" not in values(result)
+    assert values(result)["advance_paise"] == 600000000000
+
+
 def test_malformed_model_and_conflicting_evidence_never_guess(person, monkeypatch):
     lead = person("leader")
     monkeypatch.setattr(
@@ -186,6 +225,27 @@ def reviewed_order(business="food", **overrides):
             },
         },
     }
+
+
+def test_guide_and_manual_orders_share_normalized_buyer(person, web):
+    lead = person("leader")
+    order = lead.post("/orders", reviewed_order(buyer_email="98765 43210"))
+    fields = lead.get("/orders/" + order["id"])["spec"]["fields"]
+    assert fields["buyer_email"] == "+919876543210"
+    manual = {
+        "title": "Repeat order",
+        "reviewed": {
+            "critical_fields_reviewed": True,
+            "fields": {**fields, "buyer_email": "09876-543210"},
+        },
+    }
+    previous = counts(web)
+    second = lead.post("/orders", manual)
+    assert lead.get("/orders/" + second["id"])["spec"]["fields"] == fields
+    assert counts(web)[-1] == previous[-1]
+    manual["reviewed"]["fields"]["buyer_email"] = "+91 1234567890"
+    lead.post("/orders", manual, 422)
+    lead.post("/orders", reviewed_order(buyer_email="9876543210, 9876543211"), 422)
 
 
 def test_authorization_and_group_scope_match_manual_create(person, web, monkeypatch):

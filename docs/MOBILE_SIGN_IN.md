@@ -1,9 +1,10 @@
 # Mobile sign-in for the India pilot
 
-Koottu uses Supabase Auth for phone OTPs. The Flutter client requests SMS,
-verifies the code and uses the resulting Supabase session with the existing
-Koottu API. A hosted Send SMS hook handles delivery. No app-side MiniMoth SDK,
-API secret, alternate identity database or new database migration is needed.
+Supabase Auth generates, verifies and expires the phone codes. Flutter submits
+the code to Auth and uses the resulting session with the existing Koottu API.
+The [koottu-sms Edge Function](../supabase/functions/koottu-sms/index.ts)
+relays signed Send SMS requests to MiniMoth. No app-side MiniMoth SDK, API
+secret, alternate identity database or new database migration is needed.
 The pilot starts disabled. Email OTP, password sign-in and email recovery remain
 available. Developer demo mode never sends SMS.
 
@@ -26,6 +27,15 @@ available. Developer demo mode never sends SMS.
   on existing accounts for recovery. The current UI does not replace a linked
   number or recover a lost SIM.
 
+## How the relay chooses the number
+
+When linking an email account, Supabase may leave `user.phone` empty and put
+the destination in `user.new_phone`. Regular sign-in uses the current number.
+The relay checks the signed `sms.phone` against these fields. When absent,
+exactly one distinct valid number must remain. It rejects ambiguous requests.
+It sends only the normalized +91 destination and the original six-digit code
+to MiniMoth in a newly signed request. The relay cannot verify an account.
+
 ## Operator setup for a separate, authorized rollout
 
 1. Review [MiniMoth pricing](https://minimoth.dev/pricing/) and the
@@ -34,13 +44,23 @@ available. Developer demo mode never sends SMS.
    57 sends at ₹0.35 each, with no card required. A resend uses the same
    budget. Leave the wallet unfunded for a free pilot. With no WhatsApp
    Business Account connected, Indian numbers receive SMS only.
-2. In a separate test project, open the MiniMoth **Supabase Hook** card.
-   Choose **Enable Supabase Hook** and copy the **Test** URL and signing secret
-   into Supabase → Authentication → Hooks → Send SMS → HTTPS. Keep both in
-   the provider dashboards. Never place them in Flutter, Git, the Koottu API
-   config response, screenshots or logs. Supabase sends the destination and
-   one-time code to the delivery provider. Review vendor data handling, sender
-   identity and local messaging requirements before onboarding real people.
+2. In an isolated test project, save the previous hook settings securely for
+   rollback. Configure these values under Supabase → Edge Functions → Secrets.
+   Keep them out of Flutter, Git, the Koottu API config, screenshots and logs.
+
+   | Secret name | Source |
+   | --- | --- |
+   | `KOOTTU_SMS_HOOK_SECRET` | Fresh signing secret generated for the Supabase Send SMS hook. Use this same value in Auth. |
+   | `KOOTTU_MINIMOTH_URL` | MiniMoth → Supabase Hook → Test URL. |
+   | `KOOTTU_MINIMOTH_SECRET` | Matching MiniMoth Test hook signing secret, distinct from the Auth secret. |
+
+   Deploy the linked source as `koottu-sms` in that project. Keep gateway JWT
+   verification off **only for this function**, as specified in
+   [config.toml](../supabase/config.toml). Auth signs the raw request with
+   Standard Webhooks. Check for 405 on GET and 401 on an unsigned POST,
+   both without sending a message.
+   Under Authentication → Hooks → Send SMS → HTTPS, set the deployed function
+   URL ending in `/functions/v1/koottu-sms` and the Auth signing secret.
 3. Under Supabase Authentication → Sign In / Providers → Phone, enable
    phone sign-in and phone confirmation. Require a six-digit code and keep
    email sign-in enabled. Set conservative SMS and verification rate limits
@@ -52,12 +72,17 @@ available. Developer demo mode never sends SMS.
    the API. It also requires the existing HTTPS `SUPABASE_URL` and
    `SUPABASE_PUBLISHABLE_KEY` in staging or production. Reload Koottu and
    check that `/v1/config` returns `data.phone_enabled` as true.
-5. Test the hook with a synthetic number and check the Supabase Auth log for
-   a successful call. **The Test hook sends no messages.** Separately,
-   Supabase fixed test numbers can exercise verification without delivery.
+5. Exercise both linking and normal sign-in through Koottu with synthetic
+   accounts. Look for HTTP 204 in function invocations and a successful Auth
+   request. HTTP 200 can carry a hook error. A MiniMoth Playground success
+   alone does not exercise this route. **The Test hook sends no messages.**
+   Supabase fixed test numbers can separately exercise verification while
+   bypassing the relay.
    Never configure a predictable code for a real account or in a live project.
-6. After authorization, switch the hook to its matching **Live** URL and
-   signing secret. Test one consenting phone before wider use. Check sender,
+6. After authorization, configure the target project with its own Auth secret
+   and the matching MiniMoth **Live** URL and signing secret in Edge Secrets.
+   Keep Auth pointed at the relay. Review vendor data handling, sender identity
+   and local messaging requirements. Test one consenting phone. Check sender,
    delivery time, rejection of a wrong and a reused code, sign-out and sign-in,
    membership continuity, email fallback and actual credit usage. Verify both
    a new member and an existing email user linking their own number.
@@ -69,13 +94,26 @@ Supabase](https://supabase.com/kb/troubleshooting/unexpected-behavior-with-authu
 The linked status in Settings is a display hint. Invitations and buyer reviews
 still check the authenticated user's confirmed contacts on the server.
 
-For rollback, restore `PHONE_AUTH_ENABLED=false`, restart the API and reload the
-app. This hides SMS entry and stops creation of new phone invitations. Plan
+The relay combines identical retries only within one running function instance.
+After a timeout, check delivery status before resending. A second instance or
+a restart may allow a duplicate SMS.
+
+For a relay rollback, restore the previous Send SMS URL and its matching
+secret together before retiring the function. A prior direct hook may still
+fail on first-time links. Keep email recovery available.
+
+To turn off the app feature, restore `PHONE_AUTH_ENABLED=false`, restart the
+API and reload the app. This hides SMS entry and stops new phone invitations. Plan
 recovery for phone-only users first. To stop sends at the source, disable
 the Phone provider in Supabase as well. The app flag alone cannot block direct
 requests to Supabase or revoke existing sessions.
 
 ## Local QA
+
+Run `node --test supabase/tests/koottu_sms.test.mjs` from the project root
+with Node 26. The suite uses temporary keys and a fake transport. It covers
+linking, sign-in, signature checks, retries and delivery failures without
+testing live provider credentials, carrier delivery or OTP verification.
 
 From the project root with dependencies already installed, use a fresh field
 web build for the phone browser check. It intercepts Auth in Chromium, uses

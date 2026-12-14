@@ -16,8 +16,13 @@ class DeviceNotifications {
       sender.isNotEmpty &&
       (!kIsWeb || vapidKey.isNotEmpty);
   StreamSubscription<String>? _refresh;
+  Future<FirebaseMessaging>? _starting;
 
-  Future<FirebaseMessaging> _messaging() async {
+  // Initial notification lookup and restoring the registered device may race.
+  Future<FirebaseMessaging> _messaging() =>
+      _starting ??= _initialize().whenComplete(() => _starting = null);
+
+  Future<FirebaseMessaging> _initialize() async {
     if (Firebase.apps.isEmpty) {
       await Firebase.initializeApp(
         options: const FirebaseOptions(
@@ -29,6 +34,19 @@ class DeviceNotifications {
       );
     }
     return FirebaseMessaging.instance;
+  }
+
+  NotificationTaps? listenForTaps(void Function(Object?) open) {
+    if (!configured ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android) {
+      return null;
+    }
+    return NotificationTaps(
+      FirebaseMessaging.onMessageOpenedApp,
+      () async => (await _messaging()).getInitialMessage(),
+      open,
+    );
   }
 
   Future<String?> enable(Future<void> Function(String) register) async {
@@ -72,6 +90,44 @@ class DeviceNotifications {
       final client = await _messaging();
       await client.deleteToken();
     }
+  }
+}
+
+/// The listener belongs to the app, not the device token. It cannot prompt
+/// for permissions and does not capture the user signed in at startup.
+class NotificationTaps {
+  late final StreamSubscription<RemoteMessage> _opened;
+  bool _ignoreInitial = false;
+
+  NotificationTaps(
+    Stream<RemoteMessage> opened,
+    Future<RemoteMessage?> Function() initial,
+    void Function(Object?) open,
+  ) {
+    _opened = opened.listen((message) {
+      _ignoreInitial = true;
+      open(message.data['task_id']);
+    });
+    unawaited(_launch(initial, open));
+  }
+
+  Future<void> _launch(
+    Future<RemoteMessage?> Function() initial,
+    void Function(Object?) open,
+  ) async {
+    final RemoteMessage? message;
+    try {
+      message = await initial();
+    } catch (_) {
+      // Firebase availability must not block app startup or manual inbox use.
+      return;
+    }
+    if (!_ignoreInitial && message != null) open(message.data['task_id']);
+  }
+
+  void dispose() {
+    _ignoreInitial = true;
+    unawaited(_opened.cancel());
   }
 }
 

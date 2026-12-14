@@ -225,7 +225,16 @@ def check(browser, fixture, auth, width, group, channel, *, returning=False):
         page.on("request", lambda request: urls.append(request.url))
         page.on("framenavigated", lambda frame: urls.append(frame.url))
         if invitee:
-            go(page, "/invite/" + invite["invite"])
+            if width == 390:
+                # Follow the Android link in a browser without an app installed.
+                link = invite["url"].removeprefix(client.app.state.settings.portal)
+                assert link == "/join#/invite/" + invite["invite"]
+                page.goto(link)
+                ready(page)
+                expect(page).to_have_url(f"{fixture.origin}/#/invite/{invite['invite']}")
+            else:
+                # Existing hash-only invitations remain valid until their expiry.
+                go(page, "/invite/" + invite["invite"])
             click(page, "Verify your identity")
         else:
             go(page, "/sign-in/leader")

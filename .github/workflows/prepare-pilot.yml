@@ -1,0 +1,40 @@
+name: Prepare Koottu pilot for local signing
+on:
+  workflow_dispatch:
+  push:
+    branches: ['build/phase1-android']
+permissions: {contents: read}
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run: {working-directory: apps/koottu_flutter}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: subosito/flutter-action@v2
+        with: {flutter-version: '3.44.2', channel: stable, cache: true}
+      - name: Compile staging APK without native push or signing credentials
+        env:
+          API_BASE_URL: https://koottu-staging.devadathan.cv
+          KOOTTU_PREPARE_FOR_LOCAL_SIGNING: 'true'
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          flutter build apk --release --no-pub --build-number="${GITHUB_RUN_NUMBER}" \
+            --dart-define="API_BASE_URL=$API_BASE_URL"
+          mkdir -p build/pilot
+          cp build/app/outputs/flutter-apk/app-release.apk build/pilot/unsigned.apk
+          cd build/pilot
+          sha256sum unsigned.apk | tee SHA256SUMS
+          echo "$GITHUB_SHA" > REVISION
+      - uses: actions/upload-artifact@v4
+        with:
+          name: koottu-local-signing-${{ github.sha }}
+          path: apps/koottu_flutter/build/pilot/
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error

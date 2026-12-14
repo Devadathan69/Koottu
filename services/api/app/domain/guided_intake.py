@@ -27,15 +27,19 @@ CORE = {
     "payment_terms",
     "criteria",
 }
-NUMBERS = str.maketrans("൦൧൨൩൪൫൬൭൮൯०१२३४५६७८९", "01234567890123456789")
+NUMBERS = s.LOCAL_DIGITS
 INTEGER = r"(?:[0-9]{1,3}(?:,[0-9]{2})*,[0-9]{3}|[0-9]+)"
 AMOUNT = rf"{INTEGER}(?:\.[0-9]{{1,2}})?"
 NUMBER_END = r"(?![0-9]|[.,][0-9])"
 CURRENCY = r"(?:₹\s*|INR\s*|Rs\.?\s*)"
 EMAIL = r"[^\s@,;:()<>]+@[^\s@,;:()<>]+\.[^\s@,;:()<>]+"
-PHONE = r"\+[1-9][0-9]{7,14}\b"
+# Match formatted digits in any language, including unconfirmed or invalid numbers.
 REDACT_CONTACT = re.compile(
-    rf"{EMAIL}|{PHONE}|(?<![0-9])(?:\+?91[ -]?)?[6-9][0-9]{{4}}[ -]?[0-9]{{5}}(?![0-9])"
+    rf"{EMAIL}|\+\d(?:[() \t\u00a0-]*\d){{7,}}|\d(?:[() \t\u00a0-]*\d){{9,}}"
+)
+CONTACT_LABEL = re.compile(
+    r"^(?:buyer(?:'s)?\s+)?(?:contact|e-?mail|phone|mobile|ഫോൺ|മൊബൈൽ|फ़ोन|मोबाइल)"
+    r"(?:\s+number)?(?:\s*[:=]\s*|\s+)", re.I
 )
 UNITS = {
     "set": r"sets?|സെറ്റ്",
@@ -203,6 +207,8 @@ def validated(field, value):
 
 
 def direct(field, text):
+    if field == "buyer_email":
+        return validated(field, text)
     v = text.strip().translate(NUMBERS)
     lower = v.lower()
     if field == "quantity":
@@ -270,7 +276,6 @@ def interpret(turn):
     if turn.question not in fields:
         fail(422, "intake_irrelevant_fields")
     facts, ambiguities = {}, {}
-    text = turn.reply.translate(NUMBERS)
 
     def add(field, value, evidence):
         checked = direct(field, value)
@@ -286,10 +291,27 @@ def interpret(turn):
         return matches
 
     # Contacts are handled locally and redacted before invoking the provider.
-    if turn.question == "buyer_email" or re.search(
-        r"\b(?:buyer|contact|email|phone)\b", text, re.I
-    ):
-        single(f"{EMAIL}|{PHONE}", "buyer_email")
+    # Only default a bare number to +91 in an explicit contact answer or label.
+    # A 10-digit amount elsewhere in a mixed reply must not become a buyer.
+    contacts = []
+    parts = re.split(r"([;,\n])", turn.reply)
+    for i in range(0, len(parts), 2):
+        raw = parts[i].strip()
+        label = CONTACT_LABEL.match(raw)
+        if label:
+            raw = raw[label.end():]
+        if label or turn.question == "buyer_email" or re.fullmatch(EMAIL, raw):
+            contact = direct("buyer_email", raw)
+            if contact is not None:
+                contacts.append((contact, raw))
+                # Keep the other facts verbatim, but don't treat digits in a
+                # contact such as advance500@example.org as an advance.
+                parts[i] = "[contact]"
+    text = "".join(parts).translate(NUMBERS)
+    if len(contacts) > 1:
+        ambiguities["buyer_email"] = "ambiguous"
+    elif contacts:
+        add("buyer_email", *contacts[0])
     if not NEGATED.search(text):
         counts = single(
             rf"(?<![0-9./,+₹-])({INTEGER})\s*({UNIT_WORD})(?!\w)", "quantity", lambda m: m[1]
@@ -371,7 +393,7 @@ def interpret(turn):
         ambiguities["price_basis"] = "price_basis"
 
     provider = "local_rules"
-    if compound or turn.question not in facts:
+    if (compound or turn.question not in facts) and turn.question != "buyer_email":
         try:
             provider_facts = extract_candidates(turn, fields, known)
             provider = "configured_llm"

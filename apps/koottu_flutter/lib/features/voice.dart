@@ -359,6 +359,7 @@ class _VoiceCaptureState extends ConsumerState<VoiceCapture> {
   @override
   Widget build(BuildContext c) {
     final inline = widget.inline;
+    final elapsed = tr(c, 'recording').replaceAll('{seconds}', '$seconds');
     if (inline != null) {
       return inline(
         IconButton(
@@ -379,7 +380,7 @@ class _VoiceCaptureState extends ConsumerState<VoiceCapture> {
             Wrap(
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (recording) Text('${tr(c, "recording")} · ${seconds}s'),
+                if (recording) Text(elapsed),
                 if (busy) Text(tr(c, 'intakeTranscribing')),
                 if (!busy && preparing) Text(tr(c, 'intakePreparingVoice')),
                 if (!busy && !preparing && !recording && audio != null)
@@ -401,7 +402,7 @@ class _VoiceCaptureState extends ConsumerState<VoiceCapture> {
     }
     return Panel(
       StackList([
-        if (recording) Text('${tr(c, "recording")} · ${seconds}s'),
+        if (recording) Text(elapsed),
         ActionButton(
           recording ? 'stop' : 'recordVoice',
           recording ? Icons.stop : Icons.mic_none,

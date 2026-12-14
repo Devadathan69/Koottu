@@ -8,6 +8,15 @@ import '../shared/forms.dart';
 import '../shared/ui.dart';
 import 'voice.dart';
 
+/// Suggest a count from one unambiguous numeral. A second quantity, a
+/// decimal amount or a negative count needs manual review instead.
+String? progressCount(String speech) {
+  final text = normalizeDigits(speech);
+  if (RegExp(r'[-−]\s*\d').hasMatch(text)) return null;
+  final matches = RegExp(r'\d+').allMatches(text);
+  return matches.length == 1 ? matches.single[0] : null;
+}
+
 class Member extends ConsumerStatefulWidget {
   final String tab;
   const Member(this.tab, {super.key});
@@ -29,7 +38,7 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
     } else if (!await confirmDialog(
       context,
       decision,
-      '${t(a['operation'])} · ${a['quantity']} · ${money(a['rate_paise'])}',
+      '${t(a['operation'])} · ${orderQuantity(context, a['quantity'], a['spec']['unit'])} · ${money(a['rate_paise'])}',
     )) {
       return;
     }
@@ -50,9 +59,10 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
             Text('${a['title']} · ${t(a['operation'])} · v${a['revision']}'),
             VoiceCapture('progress:${a['id']}', (text, _) {
               speech = text;
-              final values = RegExp(r'\d+').allMatches(text).toList();
-              if (values.length == 1) count.text = values.single[0]!;
+              final suggestion = progressCount(text);
+              if (suggestion != null) count.text = suggestion;
             }),
+            Text(t('newUnitsHint')),
             TextField(
               controller: count,
               keyboardType: TextInputType.number,
@@ -76,14 +86,14 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
       ),
     );
     if (confirmed != true || !mounted) return;
-    final value = int.tryParse(draft ?? '');
+    final value = int.tryParse(normalizeDigits(draft ?? ''));
     if (value == null || value <= 0) {
       throw const ApiIssue('invalid_quantity', 422);
     }
     if (!await confirmDialog(
       context,
       'confirmProgress',
-      '${speech ?? a['title']}\n${t(a['operation'])} · $value ${a['spec']['unit']} · v${a['revision']}',
+      '${speech ?? a['title']}\n${t(a['operation'])} · ${orderQuantity(context, value, a['spec']['unit'])} · v${a['revision']}',
     )) {
       return;
     }
@@ -116,7 +126,7 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
                 style: Theme.of(context).textTheme.titleLarge,
               ),
               Text(
-                '${a['quantity']} ${a['spec']['unit']}',
+                orderQuantity(context, a['quantity'], a['spec']['unit']),
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               Text('${t("due")} · ${a['due']}'),
@@ -190,17 +200,20 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
               '${t(policy['kind'])} · v${policy['revision']}',
             ),
           for (final p in v['payments'] ?? [])
-            ListTile(
-              title: Text('${money(p['amount_paise'])} · ${t(p['status'])}'),
-              subtitle: Text(t(p['method'] ?? 'paymentMethod')),
-              trailing: !canReviewPayment(p)
-                  ? null
-                  : TextButton(
-                      onPressed: () =>
-                          act(() => reviewPayment(context, api, p)),
-                      child: Text(t('acknowledge')),
-                    ),
-            ),
+            StackList([
+              figure(
+                context,
+                '${t(p['method'] ?? 'paymentMethod')} · ${t(p['status'])}',
+                money(p['amount_paise'], api.language),
+              ),
+              if (canReviewPayment(p))
+                OutlinedButton(
+                  onPressed: busy
+                      ? null
+                      : () => act(() => reviewPayment(context, api, p)),
+                  child: Text(t('reviewEvidence'), textAlign: TextAlign.center),
+                ),
+            ], gap: 4),
           subheading(context, 'breakdown'),
           for (final line in v['lines'])
             Column(
@@ -333,7 +346,7 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
                 () => act(() async {
                   final v = await edit(c, 'myAvailability', [
                     const Input('day', 'date', kind: 'date'),
-                    const Input('capacity', 'capacity', kind: 'int'),
+                    const Input('capacity', 'dailyCapacity', kind: 'int'),
                     Input(
                       'skill',
                       'operation',

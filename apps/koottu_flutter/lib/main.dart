@@ -4,6 +4,8 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'core/language.dart';
+import 'core/notification_route.dart';
+import 'core/notifications.dart';
 import 'core/session.dart';
 import 'core/theme.dart';
 import 'features/experience.dart';
@@ -89,13 +91,17 @@ GoRouter routes(Session s) => GoRouter(
     if (path == '/consent' && !['leader', 'member'].contains(s.role)) {
       return landing(s.role);
     }
+    if (path == '/inbox') {
+      if (!['leader', 'member', 'operator'].contains(s.role)) {
+        return landing(s.role);
+      }
+      final task = state.uri.queryParameters['task'];
+      if (task != null) return resolveNotification(s, task);
+    }
     return null;
   },
   routes: [
-    GoRoute(
-      path: '/loading',
-      builder: (_, _) => const WelcomeLoading(),
-    ),
+    GoRoute(path: '/loading', builder: (_, _) => const WelcomeLoading()),
     GoRoute(path: '/', builder: (_, _) => const Welcome()),
     GoRoute(
       path: '/privacy',
@@ -178,6 +184,7 @@ class Koottu extends ConsumerStatefulWidget {
 
 class _KoottuState extends ConsumerState<Koottu> {
   late final GoRouter router;
+  NotificationTaps? taps;
   Timer? syncTimer;
   late final AppLifecycleListener lifecycle;
   void sync() {
@@ -192,6 +199,9 @@ class _KoottuState extends ConsumerState<Koottu> {
     super.initState();
     final s = ref.read(sessionProvider);
     router = routes(s);
+    taps = s.notifications.listenForTaps((id) {
+      if (mounted) router.go(notificationLocation(id));
+    });
     s.start().then((_) {
       if (mounted) sync();
     });
@@ -201,6 +211,7 @@ class _KoottuState extends ConsumerState<Koottu> {
 
   @override
   void dispose() {
+    taps?.dispose();
     syncTimer?.cancel();
     lifecycle.dispose();
     router.dispose();
