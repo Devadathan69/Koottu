@@ -98,7 +98,7 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
     final simple = api.simpleMode;
     final active = activeAssignment(a);
     final due = a['due'] as String;
-    final dueLabel = displayDueDate(context, due);
+    final dueLabel = displayCalendarDay(context, due);
     final urgent = active && !count.complete && due.compareTo(today) <= 0;
     final title = '${a['title']} · ${t(a["operation"])}';
     final total = orderQuantity(context, count.total, a['spec']['unit']);
@@ -485,7 +485,7 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
                   t('myExtraEstimate'),
                   money(ch['my_estimated_extra_paise']),
                 ),
-              figure(c, t('due'), ch['revised_due']),
+              figure(c, t('due'), displayCalendarDay(c, ch['revised_due'])),
               if (ch['own_decision'] == null)
                 Wrap(
                   spacing: 8,

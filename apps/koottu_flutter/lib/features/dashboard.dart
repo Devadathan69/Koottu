@@ -75,7 +75,10 @@ class LeaderPriorities extends ConsumerWidget {
     final epoch = session.generation;
     final saved = _oldDay(data);
     final summary = saved
-        ? tr(c, 'dashAsOf').replaceAll('{day}', displayDueDate(c, data['day']))
+        ? tr(
+            c,
+            'dashAsOf',
+          ).replaceAll('{day}', displayCalendarDay(c, data['day']))
         : _briefing(c, data, joins);
     final top = (data['items'] as List).firstOrNull;
     final late = data['late_count'] ?? 0;
@@ -258,7 +261,7 @@ class DashboardCard extends StatelessWidget {
         ].contains(row['status']);
     final overdue = !oldDay && row['deadline'] == 'late';
     final color = overdue ? KoottuColors.error : KoottuColors.green;
-    final due = row['due'] == null ? null : displayDueDate(c, row['due']);
+    final due = row['due'] == null ? null : displayCalendarDay(c, row['due']);
     final when = switch (oldDay ? null : row['deadline']) {
       'today' => tr(c, 'dashToday'),
       'late' => '${tr(c, "dashLate")} · $due',
@@ -414,10 +417,10 @@ class _WorklistState extends ConsumerState<_Worklist> {
                 if (response['items'].isEmpty) Notice(tr(c, 'dashNone')),
                 if (_oldDay(response))
                   Notice(
-                    tr(
-                      c,
-                      'dashAsOf',
-                    ).replaceAll('{day}', displayDueDate(c, response['day'])),
+                    tr(c, 'dashAsOf').replaceAll(
+                      '{day}',
+                      displayCalendarDay(c, response['day']),
+                    ),
                   ),
                 for (final row in response['items'])
                   DashboardCard(

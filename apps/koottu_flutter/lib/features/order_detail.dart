@@ -277,9 +277,9 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
     final amended = change?['impact'];
     final message = [
       o['title'],
-      "${orderQuantity(context, spec['quantity'], spec['unit'])} · ${spec['finish']} · $unitPrice / ${orderUnit(context, spec['unit'])} · ${spec['due']}",
+      "${orderQuantity(context, spec['quantity'], spec['unit'])} · ${spec['finish']} · $unitPrice / ${orderUnit(context, spec['unit'])} · ${displayCalendarDay(context, spec['due'])}",
       if (amended != null)
-        "${amended['proposed_finish']} · ${money(amended['revised_value_paise'])} · ${amended['revised_due']}",
+        "${amended['proposed_finish']} · ${money(amended['revised_value_paise'])} · ${displayCalendarDay(context, amended['revised_due'])}",
       t('reviewTerms'),
       r['url'],
     ].join('\n');
@@ -489,7 +489,9 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
               '${t(a['operation'])} · ${orderQuantity(context, a['quantity'], o['spec']['fields']['unit'])}',
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            Text('${t(a['status'])} · ${a['due']} · ${money(a['rate_paise'])}'),
+            Text(
+              '${t(a['status'])} · ${displayCalendarDay(context, a['due'])} · ${money(a['rate_paise'])}',
+            ),
           ], gap: 2),
         ),
       if (canSample && o['sample_issue'] == 'buyer_rejected_sample')
@@ -610,7 +612,11 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
             money(p['amount_paise'], api.language),
           ),
           if (p['paid_on'] != null)
-            figure(context, t('paymentDate'), p['paid_on']),
+            figure(
+              context,
+              t('paymentDate'),
+              displayCalendarDay(context, p['paid_on']),
+            ),
           if (p['evidence'] != null)
             figure(context, t('evidence'), p['evidence']),
           if (canReviewPayment(p))
@@ -857,7 +863,11 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
               t('revisedValue'),
               money(ch['impact']['revised_value_paise']),
             ),
-            figure(context, t('due'), ch['impact']['revised_due']),
+            figure(
+              context,
+              t('due'),
+              displayCalendarDay(context, ch['impact']['revised_due']),
+            ),
             for (final option in ch['impact']['options'] ?? []) Text(t(option)),
             if (ch['impact']['cash_gap_paise'] != null)
               figure(
@@ -1171,6 +1181,7 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
   Widget summary(Json order, Json fields, OrderFlow? flow) {
     final c = context;
     final quantity = orderQuantity(c, fields['quantity'], fields['unit']);
+    final due = displayCalendarDay(c, fields['due']);
     final price = money(
       order['quote']?['snapshot']?['offered_price_paise'] ??
           fields['unit_price_paise'],
@@ -1180,7 +1191,7 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
       order['title'],
       quantity,
       '${t('unitPrice')} $price',
-      '${t('due')} ${fields['due']}',
+      '${t('due')} $due',
       if (flow != null) '${t('flowNext')} ${t(flow.label)}',
     ].join('. ');
     return Panel(
@@ -1215,7 +1226,7 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
         ),
         const Divider(height: 1),
         figure(c, t('unitPrice'), price),
-        figure(c, t('due'), fields['due']),
+        figure(c, t('due'), due),
         ReadAloud(
           spoken,
           key: ValueKey((widget.id, order['version'], api.language)),
@@ -1265,7 +1276,10 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
                 figure(
                   c,
                   t(event['kind']),
-                  event['created_at'].toString().split('T')[0],
+                  displayCalendarDay(
+                    c,
+                    event['created_at']?.toString().split('T').first,
+                  ),
                 ),
                 if (event['kind'] == 'buyer_message' &&
                     event['payload']?['text'] is String)

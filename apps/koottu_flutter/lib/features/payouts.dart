@@ -134,9 +134,13 @@ class _AccountsState extends ConsumerState<_Accounts> with ApiActions {
         '${method == null ? t("unknown") : t(method)} · ${t(row["status"])}',
         amount(row['amount_paise']),
       ),
-      figure(context, t('paymentDate'), paidOn ?? t('unknown')),
+      figure(context, t('paymentDate'), displayCalendarDay(context, paidOn)),
       if (row['reversed_at'] != null)
-        figure(context, t('reversed'), paymentDay(row['reversed_at'])),
+        figure(
+          context,
+          t('reversed'),
+          displayCalendarDay(context, paymentDay(row['reversed_at'])),
+        ),
       if (row['evidence'] != null)
         figure(context, t('evidence'), row['evidence']),
       if (canReviewPayment(row))

@@ -138,6 +138,8 @@ class _BuyerState extends ConsumerState<Buyer> with ApiActions {
               : money(v['original_value_paise'], session.language);
           final revised = money(v['revised_value_paise'], session.language);
           final quantity = orderQuantity(c, f['quantity'], f['unit']);
+          final due = displayCalendarDay(c, f['due']);
+          final revisedDue = displayCalendarDay(c, v['revised_due']);
           final changes = <String, dynamic>{
             if (v['proposed_finish'] != null) 'finish': v['proposed_finish'],
             ...?v['changed_terms'] as Json?,
@@ -146,10 +148,10 @@ class _BuyerState extends ConsumerState<Buyer> with ApiActions {
             v['title'],
             quantity,
             '${t('orderValue')} · $amount',
-            '${t('due')} · ${f['due']}',
+            '${t('due')} · $due',
             if (amend) ...[
               '${t('revisedValue')} · $revised',
-              '${t('revisedDue')} · ${v['revised_due']}',
+              '${t('revisedDue')} · $revisedDue',
             ],
           ].join('\n');
           final detail = [
@@ -261,7 +263,7 @@ class _BuyerState extends ConsumerState<Buyer> with ApiActions {
                 ),
                 if (!amend) ...[
                   figure(c, t('orderValue'), amount),
-                  figure(c, t('due'), f['due']),
+                  figure(c, t('due'), due),
                 ],
                 ReadAloud(
                   detail.runes.length <= 1400 ? detail : summary,
@@ -290,7 +292,7 @@ class _BuyerState extends ConsumerState<Buyer> with ApiActions {
                     t('extraCost'),
                     money(v['additional_paise'], session.language),
                   ),
-                  comparison(t('due'), f['due'], v['revised_due']),
+                  comparison(t('due'), due, revisedDue),
                   for (final change in changes.entries)
                     comparison(
                       fieldName(change.key),

@@ -389,7 +389,7 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
     await save();
     if (!c.mounted) return;
     final summary =
-        '${f['quantity']} ${f['unit']} · ${money(f['unit_price_paise'])} · ${f['due']}\n${f['finish']}\n${f['payment_terms']}';
+        '${orderQuantity(c, f['quantity'], f['unit'])} · ${money(f['unit_price_paise'], Localizations.localeOf(c).languageCode)} · ${displayCalendarDay(c, f['due'])}\n${f['finish']}\n${f['payment_terms']}';
     final ok = await showDialog<bool>(
       context: c,
       builder: (d) => AlertDialog(

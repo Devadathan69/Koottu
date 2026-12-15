@@ -250,9 +250,12 @@ void main() {
     (t) async {
       final api = _Fixture(buyer: true);
       await _show(t, api);
+      final local = MaterialLocalizations.of(
+        t.element(find.byType(Scaffold).first),
+      );
       for (final value in [
-        '2027-03-01',
-        '2027-02-28',
+        local.formatShortDate(DateTime(2027, 3, 1)),
+        local.formatShortDate(DateTime(2027, 2, 28)),
         'Pay on delivery',
         'On pickup',
       ]) {

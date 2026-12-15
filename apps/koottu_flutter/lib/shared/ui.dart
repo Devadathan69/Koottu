@@ -424,7 +424,8 @@ String _offlineLabel(BuildContext context, String raw) {
   return '$label · ${local.formatShortDate(date)} · $time';
 }
 
-String displayDueDate(BuildContext context, String day) {
+String displayCalendarDay(BuildContext context, String? day) {
+  if (day == null || day.isEmpty) return tr(context, 'unknown');
   // A delivery day is a calendar date, independent of the phone's time zone.
   final date = DateTime.tryParse(day);
   if (date == null || date.toIso8601String().split('T').first != day) {

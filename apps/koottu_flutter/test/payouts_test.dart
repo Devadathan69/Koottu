@@ -266,7 +266,13 @@ void main() {
       expect(session.reads, greaterThan(beforeSave));
       expect(session.writes, hasLength(1));
       expect(find.text('voucher-313'), findsOneWidget);
-      expect(find.text('2026-04-01'), findsOneWidget);
+      final local = MaterialLocalizations.of(
+        tester.element(find.byType(Scaffold).first),
+      );
+      expect(
+        find.text(local.formatShortDate(DateTime(2026, 4, 1))),
+        findsOneWidget,
+      );
       expect(find.text('Confirm reviewed evidence'), findsOneWidget);
     },
   );
