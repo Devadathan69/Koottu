@@ -11,9 +11,22 @@ const staticFiles = [
   ...['en','ml','hi'].map(code => 'assets/lib/l10n/app_'+code+'.arb'),
   ...['', 'chromium/'].flatMap(dir => ['canvaskit.js', 'canvaskit.wasm'].map(file => 'canvaskit/'+dir+file))
 ];
-self.addEventListener('install', event => {
-  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(staticFiles.map(file => new URL(file, scopeUrl)))).then(() => self.skipWaiting()));
-});
+async function installShell() {
+  const cache = await caches.open(cacheName);
+  const files = staticFiles.map(file => new URL(file, scopeUrl));
+  try {
+    await cache.addAll(files);
+  } catch (error) {
+    // Cache.addAll rejects the whole install if a single request drops.
+    // Retry that atomic operation once, keeping the last working shell
+    // active if installation still fails or the device is out of space.
+    if (error.name !== 'TypeError' && error.name !== 'NetworkError') throw error;
+    await new Promise(resolve => setTimeout(resolve, 750));
+    await cache.addAll(files);
+  }
+  await self.skipWaiting();
+}
+self.addEventListener('install', event => event.waitUntil(installShell()));
 self.addEventListener('activate', event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('koottu-shell-') && k !== cacheName).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });

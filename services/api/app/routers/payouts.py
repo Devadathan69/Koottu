@@ -1,7 +1,5 @@
 """Review an exact order-level set of worker dues before any sandbox submission."""
 
-from typing import Literal
-
 from fastapi import Request
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
@@ -19,7 +17,7 @@ class Draft(s.Body):
 
 
 class Reviewed(s.Version):
-    reviewed: Literal[True]
+    reviewed: s.Confirmation
 
 
 class Approve(Reviewed):
@@ -37,7 +35,9 @@ def dashboard(c):
     workers = []
     balances = p.balances(c.db, c.group, uid)
     members = p.members(c)
-    for m in d.rows(c.db, d.memberships, group_id=c.group, role="member"):
+    # Include historical workers who later rejoined under another role.
+    # Only current active members are eligible for new payments.
+    for m in d.rows(c.db, d.memberships, group_id=c.group):
         who = m["user_id"]
         if uid and who != uid:
             continue
@@ -89,6 +89,7 @@ def dashboard(c):
                     "amount_paise",
                     "status",
                     "evidence",
+                    "reported_by",
                     "method",
                     "paid_on",
                     "confirmed_at",

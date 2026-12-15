@@ -12,9 +12,19 @@ import 'voice.dart';
 /// decimal amount or a negative count needs manual review instead.
 String? progressCount(String speech) {
   final text = normalizeDigits(speech);
+  if (RegExp(
+    r'(?:\b(?:not|no|never|minus|remaining|left)\b|ഇല്ല|അല്ല|ബാക്കി|नहीं|बाकी|[.₹]\s*\d|\d\s*%)',
+    caseSensitive: false,
+  ).hasMatch(text)) {
+    return null;
+  }
   if (RegExp(r'[-−]\s*\d').hasMatch(text)) return null;
   final matches = RegExp(r'\d+').allMatches(text);
-  return matches.length == 1 ? matches.single[0] : null;
+  if (matches.length != 1) return null;
+  final count = parseWhole(matches.single[0]!);
+  return count != null && count > 0 && count <= 10000000
+      ? count.toString()
+      : null;
 }
 
 class Member extends ConsumerStatefulWidget {
@@ -28,10 +38,11 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
   Session get api => ref.read(sessionProvider);
   String t(String k) => tr(context, k);
   Future<void> response(Json a, String decision) async {
+    final generation = api.generation;
     Json body = {'revision': a['revision'], 'decision': decision};
     if (decision == 'counter') {
       final v = await edit(context, 'counter', [
-        const Input('counter', 'quantity', kind: 'int'),
+        const Input('counter', 'quantity', kind: 'int', min: 1, max: 10000000),
       ]);
       if (v == null) return;
       body.addAll(v);
@@ -42,12 +53,17 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
     )) {
       return;
     }
+    if (!mounted || api.generation != generation) return;
     await api.request('POST', '/assignments/${a['id']}/respond', body: body);
   }
 
   Future<void> update(Json a) async {
-    String? draft;
+    final generation = api.generation;
+    final remaining = a['quantity'] - a['reported'];
+    final field = GlobalKey<FormFieldState<String>>();
+    int? draft;
     String? speech;
+    String? suggested;
     final count = TextEditingController();
     final confirmed = await showDialog<bool>(
       context: context,
@@ -60,13 +76,27 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
             VoiceCapture('progress:${a['id']}', (text, _) {
               speech = text;
               final suggestion = progressCount(text);
-              if (suggestion != null) count.text = suggestion;
+              if (count.text.isEmpty || count.text == suggested) {
+                count.text = suggestion ?? '';
+              }
+              suggested = suggestion;
             }),
             Text(t('newUnitsHint')),
-            TextField(
+            TextFormField(
+              key: field,
               controller: count,
               keyboardType: TextInputType.number,
-              decoration: InputDecoration(labelText: t('newUnits')),
+              decoration: InputDecoration(
+                labelText: t('newUnits'),
+                errorMaxLines: 4,
+              ),
+              validator: (raw) {
+                final value = parseWhole(raw ?? '');
+                if (value == null || value <= 0) return t('invalid_quantity');
+                return value > remaining
+                    ? t('assignment_quantity_exceeded')
+                    : null;
+              },
             ),
           ]),
         ),
@@ -77,7 +107,8 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
           ),
           FilledButton(
             onPressed: () {
-              draft = count.text;
+              if (field.currentState?.validate() != true) return;
+              draft = parseWhole(count.text);
               Navigator.pop(d, true);
             },
             child: Text(t('reviewFields')),
@@ -85,11 +116,8 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
-    final value = int.tryParse(normalizeDigits(draft ?? ''));
-    if (value == null || value <= 0) {
-      throw const ApiIssue('invalid_quantity', 422);
-    }
+    if (confirmed != true || !mounted || generation != api.generation) return;
+    final value = draft!;
     if (!await confirmDialog(
       context,
       'confirmProgress',
@@ -97,6 +125,7 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
     )) {
       return;
     }
+    if (!mounted || generation != api.generation) return;
     final id = uuid.v4();
     await api.enqueueProgress(a['batch_id'], {
       'assignment_id': a['id'],
@@ -105,6 +134,7 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
       'revision': a['revision'],
       'occurred_at': DateTime.now().toUtc().toIso8601String(),
     });
+    if (!mounted || generation != api.generation) return;
     await api.clearDraft('audio:progress:${a['id']}');
     await api.synchronize();
     if (mounted) context.push('/sync');
@@ -143,11 +173,20 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
       ),
       Text('${a['title']} · v${a['revision']} · ${money(a['rate_paise'])}'),
       Text('${a['spec']['finish']} · ${a['spec']['criteria']}'),
-      if (a['status'] == 'proposed')
+      if (a['order_status'] != 'superseded' && a['change_pending'] == true)
+        Notice(t('change_requires_work_review')),
+      if (a['order_status'] == 'in_production' && a['sample_issue'] != null)
+        Notice("${t('sampleReview')} · ${t('needsAttention')}"),
+      if (a['status'] == 'proposed' && a['order_status'] != 'superseded')
         Wrap(
           spacing: 7,
           children: [
-            for (final d in ['accept', 'decline', 'counter'])
+            for (final d in [
+              if (a['change_pending'] != true && a['order_status'] != 'paused')
+                'accept',
+              'decline',
+              'counter',
+            ])
               OutlinedButton(
                 onPressed: busy ? null : () => act(() => response(a, d)),
                 child: Text(t(d)),
@@ -156,6 +195,8 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
         ),
       if (a['status'] == 'accepted' &&
           a['order_status'] == 'in_production' &&
+          a['change_pending'] != true &&
+          a['sample_issue'] == null &&
           a['reported'] < a['quantity'])
         ActionButton(
           'updateProgress',
@@ -346,7 +387,12 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
                 () => act(() async {
                   final v = await edit(c, 'myAvailability', [
                     const Input('day', 'date', kind: 'date'),
-                    const Input('capacity', 'dailyCapacity', kind: 'int'),
+                    const Input(
+                      'capacity',
+                      'dailyCapacity',
+                      kind: 'int',
+                      max: 1000000000000,
+                    ),
                     Input(
                       'skill',
                       'operation',

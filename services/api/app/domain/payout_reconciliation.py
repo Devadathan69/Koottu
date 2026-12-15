@@ -37,6 +37,30 @@ def summarize(db, batch):
         d.update(db, d.payout_batches, batch["id"], status=status, version=batch["version"] + 1)
 
 
+def cancel_unattempted(db, batch, line, *, actor=None):
+    """Called under the group lock before dispatch, never for a provider attempt."""
+    if line["status"] == "queued" and not line["provider_version"]:
+        # Other submitted recipients are independent and may already be processing.
+        targets = [line]
+    elif batch["status"] in ("draft", "approved") and line["status"] == batch["status"]:
+        # Before submission the whole set must be reviewed together. Never
+        # silently carry old approval over to a changed recipient list.
+        targets = [r for r in p.lines(db, batch) if r["status"] == batch["status"]]
+    else:
+        return
+    for target in targets:
+        d.update(db, d.payout_lines, target["id"], status="cancelled", next_at=None)
+        p.audit(db, batch, "cancelled", "recipient_unavailable", actor=actor, line=target["id"])
+    summarize(db, batch)
+
+
+def withdraw_payouts(c, group, who):
+    for line in d.rows(c.db, d.payout_lines, group_id=group, member_id=who):
+        if line["status"] in ("draft", "approved", "queued"):
+            batch = c.row(d.payout_batches, line["batch_id"], group_id=group)
+            cancel_unattempted(c.db, batch, line, actor=c.user)
+
+
 def _post(db, batch, line, event):
     state = event["status"]
     at = datetime.fromisoformat(event["occurred_at"])

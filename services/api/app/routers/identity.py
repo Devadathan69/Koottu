@@ -8,7 +8,9 @@ from .. import db as d, schemas as s
 from ..context import get, post
 from ..adapters import invite_email
 from ..adapters.verified_buyer import verify
-from ..domain.availability import confirmed_slots, withdraw_slots
+from ..domain import join_requests
+from ..domain.availability import confirmed_slots
+from ..domain.membership import revoke_pending, withdraw_offers
 from ..receipts import seal
 from ..security import digest, opaque, fail
 from ..settings import phone_login_enabled
@@ -80,6 +82,7 @@ def team(c):
     return {
         "items": items,
         "policies": d.rows(c.db, d.policies, group_id=c.group),
+        "join_requests": join_requests.pending(c),
         "invites": [
             {k: r[k] for k in ("id", "email", "role", "expires_at", "email_status")}
             for r in d.rows(c.db, d.invites, group_id=c.group, status="pending")
@@ -157,40 +160,24 @@ def invite(c, b):
     }
 
 
+@post("/invites/preview", s.InviteToken, read_only=True)
+def invite_preview(c, b):
+    return join_requests.preview(c, b.token)
+
+
+@post("/invites/request", s.JoinRequest)
+def request_join(c, b):
+    return join_requests.request_join(c, b.token, b.expected_contact)
+
+
+@post("/join-requests/{rid}/respond", s.JoinReview, "leader")
+def review_join(c, b):
+    return join_requests.review(c, c.params["rid"], b.decision)
+
+
 @post("/invites/respond", s.Join)
 def join(c, b):
-    invite = d.one(c.db, d.invites, token_hash=digest(b.token), status="pending")
-    if not invite:
-        fail(403, "invite_invalid")
-    c.db.execute(
-        sa.select(d.groups.c.id).where(d.groups.c.id == invite["group_id"]).with_for_update()
-    )
-    invite = d.one(c.db, d.invites, id=invite["id"], status="pending")
-    if not invite or d.aware(invite["expires_at"]) <= d.now():
-        fail(403, "invite_invalid")
-    contacts = verify(c, invite["email"])
-    if invite["email"] not in contacts:
-        fail(403, "invite_invalid")
-    if b.decision == "accept":
-        member = d.one(c.db, d.memberships, group_id=invite["group_id"], user_id=c.user)
-        if member and member["status"] != "active":
-            # A departure on an older release may have left live slots behind.
-            withdraw_slots(c.db, invite["group_id"], c.user)
-            d.update(c.db, d.memberships, member["id"], role=invite["role"], status="active")
-        elif not member:
-            d.insert(
-                c.db,
-                d.memberships,
-                group_id=invite["group_id"],
-                user_id=c.user,
-                role=invite["role"],
-                status="active",
-            )
-    d.update(
-        c.db, d.invites, invite["id"], status=b.decision, email_payload=None, email_next_at=None
-    )
-    c.emit(invite["group_id"], invite["id"], "invite_" + b.decision)
-    return {"status": b.decision, "group_id": invite["group_id"]}
+    return join_requests.respond(c, b.token, b.decision)
 
 
 @post("/me/preferences", s.Preferences)
@@ -248,7 +235,15 @@ def tasks(c):
     view = c.req.query_params.get("view", "all")
     if view not in ("active", "history", "all"):
         fail(422, "invalid_task_view")
-    scope = (table.c.group_id == c.group, table.c.assignee_id == c.user)
+    requests = join_requests.pending(c)
+    scope = (
+        table.c.group_id == c.group, table.c.assignee_id == c.user,
+        sa.or_(
+            table.c.kind != "join_requested",
+            table.c.status == "done",
+            table.c.dedupe_key.in_([row["id"] + ":" + c.user for row in requests]),
+        ),
+    )
     active = table.c.status != "done"
     q = sa.select(table).where(*scope)
     if view != "all":
@@ -280,6 +275,7 @@ def tasks(c):
             }
     return {
         "items": items,
+        "join_requests": requests if view != "history" and not after else [],
         "active_count": sum(grouped.values()),
         "next_cursor": items[-1]["id"] if len(page) > limit else None,
     }
@@ -348,6 +344,7 @@ def revoke_invitation(c, b):
     d.update(
         c.db, d.invites, invite["id"], status="revoked", email_payload=None, email_next_at=None
     )
+    join_requests.close_alerts(c.db, c.group, [invite["id"]])
     c.emit(c.group, invite["id"], "invitation_revoked")
     return {"status": "revoked"}
 
@@ -366,7 +363,16 @@ def manage_member(c, b):
     ):
         fail(409, "resolve_active_assignments")
     d.update(c.db, d.memberships, member["id"], status="inactive")
-    withdraw_slots(c.db, c.group, uid)
+    withdraw_offers(c, c.group, uid)
+    # A previous invitation may also be queued for email. Retire links sent
+    # to the contact used for the original join, including phone-only users.
+    prior = sa.select(d.events.c.aggregate_id).where(
+        d.events.c.group_id == c.group, d.events.c.actor_id == uid, d.events.c.kind == "invite_accept"
+    )
+    contacts = sa.select(d.invites.c.email).where(
+        d.invites.c.group_id == c.group, d.invites.c.id.in_(prior)
+    )
+    revoke_pending(c, c.group, contacts=contacts)
     from ..domain.experience import revoke_consent
 
     revoke_consent(c.db, c.group, uid)

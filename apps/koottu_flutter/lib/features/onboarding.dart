@@ -540,8 +540,8 @@ class _WelcomeLoadingState extends State<WelcomeLoading>
 
 class SignIn extends ConsumerStatefulWidget {
   final String role;
-  final String? next;
-  const SignIn(this.role, {this.next, super.key});
+  final String? next, inviteChannel;
+  const SignIn(this.role, {this.next, this.inviteChannel, super.key});
   @override
   ConsumerState<SignIn> createState() => _SignInState();
 }
@@ -609,9 +609,11 @@ class _SignInState extends ConsumerState<SignIn> with ApiActions {
     final session = ref.watch(sessionProvider);
     final demo = developerDemo && session.demo;
     final phones = !demo && session.phoneEnabled;
+    final viaInvite = widget.next?.startsWith('/invite/') == true;
+    final preferEmail = viaInvite && widget.inviteChannel == 'email';
     final mode = selectedMode == 'mobile' && !phones
         ? 'code'
-        : selectedMode ?? (phones ? 'mobile' : 'code');
+        : selectedMode ?? (phones && !preferEmail ? 'mobile' : 'code');
     final mobile = mode == 'mobile';
     final sent = sentTo != null;
     final locked = busy || (phones && sendingSms);
@@ -640,6 +642,14 @@ class _SignInState extends ConsumerState<SignIn> with ApiActions {
       if (session.sessionExpired) Notice(tr(c, 'session_expired')),
       if (session.startupError != null)
         Notice(tr(c, session.startupError!), error: true),
+      if (viaInvite)
+        Text(
+          tr(c, switch (widget.inviteChannel) {
+            'email' => 'inviteMatchEmail',
+            'phone' => 'inviteMatchPhone',
+            _ => 'invitePrivacy',
+          }),
+        ),
       // Keep the challenge mounted when switching methods so an in-flight
       // code and its resend limit stay tied to the original mobile number.
       if (phones)

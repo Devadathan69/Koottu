@@ -56,6 +56,32 @@ test('the offline shell caches only public files and survives disconnection', as
   assert.ok((await (await serve('sqlite3.wasm')).arrayBuffer()).byteLength > 700000);
 });
 
+test('offline installation retries a dropped fetch once and never activates a partial shell', async () => {
+  const script = fs.readFileSync(path.resolve(__dirname, '../web/koottu-offline.js'), 'utf8');
+  for (const permanent of [false, true]) {
+    const handlers = {};
+    let attempts = 0, activated = 0, installation;
+    const cache = {async addAll(urls) {
+      assert.ok(urls.some(url => url.pathname === '/main.dart.js'));
+      if (++attempts === 1 || permanent) throw new TypeError('Failed to fetch');
+    }};
+    vm.runInNewContext(script, {
+      URL, setTimeout: fn => fn(), caches: {open: async () => cache},
+      self: {
+        location: {href: 'https://test.invalid/koottu-offline.js?v=2'},
+        registration: {scope: 'https://test.invalid/'},
+        addEventListener(type, handler) { handlers[type] = handler; },
+        skipWaiting() { activated++; },
+      },
+    });
+    handlers.install({waitUntil(promise) { installation = promise; }});
+    if (permanent) await assert.rejects(installation, /Failed to fetch/);
+    else await installation;
+    assert.equal(attempts, 2);
+    assert.equal(activated, permanent ? 0 : 1);
+  }
+});
+
 test('notification taps send only task IDs to the signed-in inbox', async () => {
   const origin = 'https://koottu.example';
   const id = 'eb0d725b-11f9-4acc-94f0-a3fa5b266d6c';

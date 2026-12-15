@@ -32,6 +32,12 @@ INTEGER = r"(?:[0-9]{1,3}(?:,[0-9]{2})*,[0-9]{3}|[0-9]+)"
 AMOUNT = rf"{INTEGER}(?:\.[0-9]{{1,2}})?"
 NUMBER_END = r"(?![0-9]|[.,][0-9])"
 CURRENCY = r"(?:₹\s*|INR\s*|Rs\.?\s*)"
+CURRENCY_WORD = r"(?:rupees?|രൂപ|रुपये)"
+# A range, negative sign, partial decimal, date or time must not turn into a
+# count or a per-unit price just because the last digits precede a unit.
+INVALID_PREFIX = re.compile(r"(?:[-+–—−/]\s*|\d\s*(?::|\bto\b)\s*|[0-9.]|\d,)$", re.I)
+COUNT_CURRENCY = re.compile(r"(?:₹|\bINR|\bRs\.?)\s*$", re.I)
+RANGE_END = re.compile(rf"\s*(?:[-–—−]|\bto\b)\s*{CURRENCY}?[0-9]", re.I)
 EMAIL = r"[^\s@,;:()<>]+@[^\s@,;:()<>]+\.[^\s@,;:()<>]+"
 # Match formatted digits in any language, including unconfirmed or invalid numbers.
 REDACT_CONTACT = re.compile(
@@ -44,12 +50,22 @@ CONTACT_LABEL = re.compile(
 UNITS = {
     "set": r"sets?|സെറ്റ്",
     "pack": r"packs?|packets?|പാക്ക്|പാക്കുകൾ|പാക്കറ്റ്|पैक",
-    "portion": r"portions?|servings?|plates?|പോർഷൻ|പ്ലേറ്റ്|प्लेट",
-    "piece": r"pieces?|pcs|bags?|കഷണം|പീസ്|ബാഗ്|पीस",
+    "portion": r"portions?|servings?|plates?|meals?|പോർഷൻ|പ്ലേറ്റ്|പൊതിച്ചോറ്|ഊണ്|प्लेट",
+    "piece": (
+        r"pieces?|pcs|(?:cloth\s+)?bags?|കഷണം|പീസ്|ബാഗ്|ബാഗുകൾ|എണ്ണം|"
+        r"(?:തുണി\s*)?സഞ്ചി(?:കൾ)?|पीस|बैग"
+    ),
     "box": r"box(?:es)?|ബോക്സ്|बॉक्स",
     "kg": r"kg|kilograms?|കിലോ|किलो",
 }
 UNIT_WORD = "|".join(UNITS.values())
+PER_ITEM_ML = r"(?:ഒന്നിന്|ഓരോന്നിനും|പ്രതി)"
+RATE = (
+    rf"(?P<after>{CURRENCY}?{AMOUNT}){NUMBER_END}\s*(?:{CURRENCY_WORD}\s*)?"
+    rf"(?:each\b|(?:per\s+|/\s*)(?:{UNIT_WORD}|unit)(?!\w)|{PER_ITEM_ML}|വീതം|प्रति)"
+    rf"|{PER_ITEM_ML}\s*[:=]?\s*(?P<before>{CURRENCY}?{AMOUNT}){NUMBER_END}"
+    rf"(?:\s*{CURRENCY_WORD})?"
+)
 ISO_DATE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 LOCAL_DATE = (
     r"[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}|"
@@ -191,9 +207,19 @@ def exact_date(text):
 
 def amount(text):
     text = re.sub("^" + CURRENCY, "", text.strip(), flags=re.I)
+    text = re.sub(rf"\s*{CURRENCY_WORD}$", "", text, flags=re.I)
     if re.fullmatch(AMOUNT, text):
         return int(Decimal(text.replace(",", "")) * 100)
     return None
+
+
+def supported_number(text, start, end, field):
+    prefix = text[:start]
+    if INVALID_PREFIX.search(prefix) or RANGE_END.match(text[end:]):
+        return False
+    if field == "quantity" and COUNT_CURRENCY.search(prefix):
+        return False
+    return re.match(NUMBER_END, text[end:]) is not None
 
 
 def validated(field, value):
@@ -282,10 +308,14 @@ def interpret(turn):
         if field in fields and field not in ambiguities and checked is not None:
             facts[field] = {"field": field, "value": checked, "evidence": evidence}
 
-    def single(pattern, field, convert=lambda m: m[0]):
+    def single(pattern, field, convert=lambda m: m[0], *, number=False):
         matches = list(re.finditer(pattern, text, re.I))
         if len(matches) == 1:
-            add(field, convert(matches[0]), matches[0][0])
+            match = matches[0]
+            if number and not supported_number(text, *match.span(match.lastgroup or 1), field):
+                ambiguities[field] = "ambiguous"
+            else:
+                add(field, convert(match), match[0])
         elif len(matches) > 1:
             ambiguities[field] = "ambiguous"
         return matches
@@ -314,31 +344,45 @@ def interpret(turn):
         add("buyer_email", *contacts[0])
     if not NEGATED.search(text):
         counts = single(
-            rf"(?<![0-9./,+₹-])({INTEGER})\s*({UNIT_WORD})(?!\w)", "quantity", lambda m: m[1]
+            rf"(?<![0-9./,+₹-])({INTEGER})\s*({UNIT_WORD})(?!\w)",
+            "quantity",
+            lambda m: m[1],
+            number=True,
         )
-        if len(counts) == 1:
+        if len(counts) == 1 and "quantity" in facts:
             add("unit", counts[0][2], counts[0][0])
         rates = single(
-            rf"(?<![0-9.,+\-])({CURRENCY}?{AMOUNT}){NUMBER_END}\s*(each\b|per\s+(?:{UNIT_WORD}|unit)\b|/\s*(?:{UNIT_WORD}|unit)\b|ഒന്നിന്|പ്രതി|प्रति)",
+            RATE,
             "price_paise",
-            lambda m: m[1],
+            lambda m: m["after"] or m["before"],
+            number=True,
         )
+        # "Total 60 meals" describes a count, not a total of 60 rupees.
         totals = single(
-            rf"(?:\btotal\b|മൊത്തം|ആകെ|कुल)\s*(?:price\s*)?[:=]?\s*({CURRENCY}?{AMOUNT}){NUMBER_END}",
+            rf"(?:\btotal\b|മൊത്തം|ആകെ|कुल)\s*(?:price\s*)?[:=]?\s*"
+            rf"({CURRENCY}?{AMOUNT}){NUMBER_END}(?!\s*(?:{UNIT_WORD})(?!\w))",
             "price_paise",
             lambda m: m[1],
+            number=True,
         )
-        if len(rates) + len(totals) == 1:
+        if len(rates) + len(totals) == 1 and "price_paise" in facts:
             match = (rates + totals)[0]
             add("price_basis", "unit" if rates else "total", match[0])
         elif rates and totals:
             facts.pop("price_paise", None)
             ambiguities["price_paise"] = "ambiguous"
-        single(
+        advances = single(
             rf"(?:\badvance\b|അഡ്വാൻസ്|മുൻകൂർ|अग्रिम)\s*[:=]?\s*({CURRENCY}?{AMOUNT}){NUMBER_END}",
             "advance_paise",
             lambda m: m[1],
+            number=True,
         )
+        if any(a.start(1) == r.start() for a in advances for r in rates):
+            # The advance field is an order-level amount. A per-piece deposit
+            # cannot also be silently treated as the actual selling price.
+            for key in ("advance_paise", "price_paise", "price_basis"):
+                facts.pop(key, None)
+                ambiguities[key] = "ambiguous"
         single(rf"(?<![0-9])(?:{ISO_DATE}|{LOCAL_DATE})(?![0-9])", "due")
         if "due_time" in fields:
             single(rf"(?<![0-9]){TIME}(?![0-9])", "due_time")
@@ -417,6 +461,14 @@ def interpret(turn):
                 if k in {"due", "due_time", "quantity", "price_paise", "advance_paise"}:
                     if NEGATED.search(text) or not re.search(
                         rf"(?<![0-9.,+\-]){re.escape(value)}{NUMBER_END}", evidence
+                    ):
+                        continue
+                    if k in {"quantity", "price_paise", "advance_paise"} and not any(
+                        supported_number(
+                            text, excerpt.start() + n.start(), excerpt.start() + n.end(), k
+                        )
+                        for excerpt in re.finditer(re.escape(evidence), text)
+                        for n in re.finditer(re.escape(value), evidence)
                     ):
                         continue
                     if k == "price_paise" and not re.search(CURRENCY, evidence, re.I):

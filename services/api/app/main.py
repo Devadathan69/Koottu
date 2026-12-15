@@ -177,6 +177,7 @@ def create_app(settings=None):
             "data": {
                 "demo": config.mode == "demo",
                 "phone_enabled": phone_login_enabled(config),
+                "member_join_requests": True,
                 "supabase_url": os.getenv("SUPABASE_URL", ""),
                 "publishable_key": os.getenv("SUPABASE_PUBLISHABLE_KEY", ""),
                 "notice_version": "pilot-1",

@@ -16,10 +16,10 @@ class Extraction(BaseModel):
     product: str | None = None
     buyer_name: str | None = None
     buyer_email: str | None = None
-    sample_required: bool | None = None
-    advance_paise: int | None = Field(default=None, ge=0)
-    quantity: int | None = Field(default=None, gt=0)
-    unit_price_paise: int | None = Field(default=None, ge=0)
+    sample_required: bool | None = Field(default=None, strict=True)
+    advance_paise: int | None = Field(default=None, ge=0, le=10**12, strict=True)
+    quantity: int | None = Field(default=None, gt=0, le=10000000, strict=True)
+    unit_price_paise: int | None = Field(default=None, gt=0, le=10**12, strict=True)
     due: str | None = None
     material: str | None = None
     unit: str | None = None
@@ -68,8 +68,16 @@ def extract(source, language, *, allow_local=False):
     from decimal import Decimal
 
     negated = bool(re.search(r"\b(?:not|no|don't|never)\b|വേണ്ട|അല്ല|ഇല്ല|नहीं|मत", source, re.I))
-    quantity = int(quantities[0]) if len(quantities) == 1 and not negated else None
-    rate = int(Decimal(rates[0]) * 100) if len(rates) == 1 and not negated else None
+    quantity = int(quantities[0]) if (
+        len(quantities) == 1 and len(quantities[0]) <= 8 and not negated
+    ) else None
+    rate = int(Decimal(rates[0]) * 100) if (
+        len(rates) == 1 and len(rates[0]) <= 14 and not negated
+    ) else None
+    if quantity is not None and not 0 < quantity <= 10000000:
+        quantity = None
+    if rate is not None and not 0 < rate <= 10**12:
+        rate = None
     return {
         **Extraction(quantity=quantity, unit_price_paise=rate).model_dump(),
         "questions": [

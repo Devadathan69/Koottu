@@ -4,6 +4,46 @@ from .. import db as d
 from ..security import fail
 from .process import production_steps
 
+OPEN_CHANGES = ("investigating", "awaiting_approval", "approved", "declined_pending_review")
+
+
+def change_pending(c, order):
+    return any(
+        change["status"] in OPEN_CHANGES
+        for change in d.rows(c.db, d.changes, order_id=order["id"])
+    )
+
+
+def require_stable_terms(c, order):
+    if change_pending(c, order):
+        fail(409, "change_requires_work_review")
+
+
+def sample_issue(c, order):
+    if not c.spec(order)["fields"].get("sample_required"):
+        return None
+    samples = d.rows(c.db, d.samples, order_id=order["id"], revision=order["revision"])
+    last = max(samples, key=lambda row: row["created_at"], default=None)
+    if not last or last["decision"] != "accepted":
+        return "sample_not_accepted"
+    if d.one(
+        c.db, d.approvals, order_id=order["id"], subject="sample",
+        subject_id=last["id"], decision="decline",
+    ):
+        return "buyer_rejected_sample"
+    return None
+
+
+def require_sample(c, order):
+    """Repeat the release check after any later sample inspection or buyer response."""
+    if issue := sample_issue(c, order):
+        fail(409, issue)
+
+
+def check_amount(amount):
+    if amount > 2**63 - 1:
+        fail(422, "amount_out_of_range")
+
 
 def lots(c, order, revision=None):
     return sorted(

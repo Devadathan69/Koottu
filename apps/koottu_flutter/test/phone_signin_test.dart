@@ -15,6 +15,7 @@ import 'package:koottu/main.dart' show routes;
 
 const _input = ValueKey('mobile-input'), _pin = ValueKey('sms-code');
 const _mobile = '+919876543210';
+const _invite = 'phone_invite_012345678901234567890123456789';
 
 class _SignInSession extends Session {
   _SignInSession({bool sms = true}) {
@@ -69,8 +70,13 @@ class _SignInSession extends Session {
     bool renewSession = true,
   }) async {
     commands.add(path);
-    expect(path, '/me/consent');
     expect(method, 'POST');
+    if (path == '/invites/preview') {
+      expect(me!['needs_consent'], isFalse);
+      expect(body, {'token': _invite});
+      return {'channel': 'phone', 'role': 'member', 'matches': true};
+    }
+    expect(path, '/me/consent');
     expect(body?['agree'], isTrue);
     me!['needs_consent'] = false;
     return {};
@@ -110,10 +116,14 @@ Future<GoRouter> _open(
 
 Future<void> _tap(WidgetTester t, String label, {bool twice = false}) async {
   final target = find.text(label).last;
+  // An error banner can disappear on the first keystroke and move the button.
+  await t.pump();
   await t.ensureVisible(target);
   await t.pump();
-  await t.tap(target);
-  if (twice) await t.tap(target);
+  final position = t.getCenter(target, warnIfMissed: true);
+  await t.tapAt(position);
+  // The first tap can already have replaced this screen during navigation.
+  if (twice) await t.tapAt(position);
   await t.pump();
   await t.pump(const Duration(milliseconds: 350));
 }
@@ -166,7 +176,7 @@ void main() {
       final router = await _open(
         t,
         session,
-        path: '/sign-in/member?next=%2Finvite%2Ftest-link',
+        path: '/sign-in/member?next=%2Finvite%2F$_invite',
       );
       final input = t.widget<TextField>(find.byKey(_input));
       expect(input.keyboardType, TextInputType.phone);
@@ -206,7 +216,7 @@ void main() {
         (_mobile, '042021', null),
       ]);
       expect(router.state.uri.path, '/privacy');
-      expect(router.state.uri.queryParameters['next'], '/invite/test-link');
+      expect(router.state.uri.queryParameters['next'], '/invite/$_invite');
       expect(session.commands, isEmpty);
       await t.enterText(find.byType(TextField), 'Test Member');
       final consent = find.byType(Checkbox);
@@ -217,9 +227,9 @@ void main() {
       expect(t.widget<Checkbox>(consent).value, isTrue);
       await _tap(t, 'Continue');
       await t.pumpAndSettle();
-      expect(router.state.uri.path, '/invite/test-link');
+      expect(router.state.uri.path, '/invite/$_invite');
       expect(find.text('Accept'), findsOneWidget);
-      expect(session.commands, ['/me/consent']);
+      expect(session.commands, ['/me/consent', '/invites/preview']);
     },
   );
 

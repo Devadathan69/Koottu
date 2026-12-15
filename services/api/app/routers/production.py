@@ -1,5 +1,8 @@
+from collections import defaultdict
+
 from .. import db as d, schemas as s
 from ..context import get, post
+from ..domain.batches import check_amount, require_sample, require_stable_terms
 from ..domain.engines import account, distribute
 from ..security import fail
 from .orders import latest
@@ -11,10 +14,10 @@ from ..domain import experience, payouts
 @post("/orders/{oid}/samples", s.Sample, "leader")
 def sample(c, b):
     o = c.order(b.expected_version)
-    if not o["revision"] or o["status"] == "closed":
+    if not o["revision"] or o["status"] in ("closed", "delivered", "settlement_pending"):
         fail(409, "specification_required")
     if b.media_id:
-        media = c.local(d.media, b.media_id)
+        media = c.local(d.media, b.media_id, owner_id=c.user)
         from ..adapters.storage import read
 
         read(c.settings, media)
@@ -61,16 +64,8 @@ def report(c, batch_id, b):
         fail(409, "stale_specification")
     if o["status"] != "in_production" or a["status"] != "accepted":
         fail(409, "work_not_released")
-    if any(
-        ch["status"]
-        in ("investigating", "awaiting_approval", "approved", "declined_pending_review")
-        for ch in d.rows(c.db, d.changes, order_id=o["id"])
-    ):
-        fail(409, "change_requires_work_review")
-    if c.spec(o)["fields"].get("sample_required"):
-        samples = d.rows(c.db, d.samples, order_id=o["id"], revision=b.revision)
-        if not samples or max(samples, key=lambda r: r["created_at"])["decision"] != "accepted":
-            fail(409, "sample_not_accepted")
+    require_stable_terms(c, o)
+    require_sample(c, o)
     history = d.rows(c.db, d.progress, assignment_id=a["id"])
     if sum(r["delta"] - r["rejected"] for r in history) + b.delta > a["quantity"]:
         fail(409, "assignment_quantity_exceeded")
@@ -125,6 +120,8 @@ def inspect_work(c, b):
     o = c.order(b.expected_version, oid=batch["order_id"])
     if p["revision"] != o["revision"] or o["status"] != "in_production":
         fail(409, "stale_specification")
+    if b.accepted:
+        require_sample(c, o)
     if (
         b.accepted + b.rejected <= 0
         or b.accepted + b.rejected + p["accepted"] + p["rejected"] > p["delta"]
@@ -171,6 +168,7 @@ def inspect_work(c, b):
         )
     )
     if amount:
+        check_amount(amount)
         d.insert(
             c.db,
             d.entitlements,
@@ -199,7 +197,7 @@ def inspect_work(c, b):
 
 def ledger(c, who, oid=None):
     filters = {"group_id": c.group, "member_id": who}
-    if oid:
+    if oid is not None:
         filters["order_id"] = oid
     return account(
         d.rows(c.db, d.entitlements, **filters),
@@ -209,22 +207,24 @@ def ledger(c, who, oid=None):
 
 @get("/members/me/accounts", "member")
 def accounts(c):
+    c.group_snapshot()
+    oid = c.req.query_params.get("order_id")
+    scope = {"order_id": oid} if oid is not None else {}
     return {
-        **ledger(c, c.user, c.req.query_params.get("order_id")),
-        "payments": d.rows(
-            c.db, d.payments, group_id=c.group, member_id=c.user, direction="member_payment"
-        ),
+        **ledger(c, c.user, oid),
         "policies": [
             {"id": p["id"], "revision": p["revision"], "kind": p["rule"]["kind"]}
             for p in d.rows(c.db, d.policies, group_id=c.group)
         ],
-        "corrections": d.rows(c.db, d.corrections, group_id=c.group, member_id=c.user),
+        "corrections": d.rows(c.db, d.corrections, group_id=c.group, member_id=c.user, **scope),
     }
 
 
 @post("/corrections", s.Correction, "member")
 def correction(c, b):
     line = c.local(d.entitlements, b.source, order_id=b.order_id, member_id=c.user)
+    if d.one(c.db, d.corrections, group_id=c.group, source=line["id"], status="pending"):
+        fail(409, "correction_pending")
     cid = d.insert(
         c.db,
         d.corrections,
@@ -244,7 +244,9 @@ def resolve(c, b):
     case = c.local(d.corrections, c.params["cid"])
     if case["status"] != "pending":
         fail(409, "already_resolved")
-    line = c.local(d.entitlements, case["source"], member_id=case["member_id"])
+    line = c.local(
+        d.entitlements, case["source"], order_id=case["order_id"], member_id=case["member_id"]
+    )
     if ledger(c, case["member_id"], case["order_id"])["approved_paise"] + b.adjustment_paise < 0:
         fail(422, "negative_entitlement")
     uid, oid = case["member_id"], case["order_id"]
@@ -275,7 +277,36 @@ def resolve(c, b):
         {"adjustment": adjustment},
         [case["member_id"]],
     )
+    if b.adjustment_paise:
+        order = c.order(oid=oid)
+        if cancel_proposal(c, order, "correction"):
+            c.bump(order, status="delivered")
     return {"id": adjustment, "status": "resolved"}
+
+
+def cancel_proposal(c, order, reason):
+    """Keep the reviewed snapshot for audit, never approve it after the amounts change."""
+    if order["status"] != "settlement_pending":
+        return False
+    pending = d.one(
+        c.db, d.settlements, group_id=c.group, order_id=order["id"], status="proposed"
+    )
+    if not pending or (reason == "buyer_receipt" and not pending["snapshot"].get("surplus")):
+        return False
+    d.update(c.db, d.settlements, pending["id"], status="cancelled")
+    c.emit(
+        c.group,
+        order["id"],
+        "settlement_cancelled",
+        {"settlement_id": pending["id"], "reason": reason},
+    )
+    return True
+
+
+def payment_version(c, order, direction, outcome):
+    if outcome == "confirmed" and cancel_proposal(c, order, direction):
+        return c.bump(order, status="delivered")
+    return c.bump(order)
 
 
 @post("/orders/{oid}/payments", s.Payment, "leader")
@@ -304,7 +335,7 @@ def payment(c, b):
         **b.model_dump(mode="json", exclude={"expected_version", "reviewed"}),
     )
     c.emit(c.group, o["id"], "payment_" + b.status, {"payment_id": pid})
-    return {**c.bump(o), "payment_id": pid}
+    return {**payment_version(c, o, b.direction, b.status), "payment_id": pid}
 
 
 @post("/payments/{pid}/record-evidence", s.Evidence, "leader", "member")
@@ -335,9 +366,12 @@ def reconcile(c, b):
     ):
         fail(409, "approved_settlement_required")
     changes = {}
-    if p["member_id"] and b.outcome == "confirmed":
-        c.member(p["member_id"])
-        payouts.require_funds(c, p["member_id"], p["order_id"], p["amount_paise"], omit_payment=p["id"])
+    if b.outcome == "confirmed":
+        if p["member_id"]:
+            c.member(p["member_id"])
+            payouts.require_funds(
+                c, p["member_id"], p["order_id"], p["amount_paise"], omit_payment=p["id"]
+            )
         changes["evidence"] = p["evidence"] or b.evidence
         changes["reference_hash"] = payouts.reference(c, changes["evidence"], omit_payment=p["id"])
     d.update(
@@ -350,28 +384,17 @@ def reconcile(c, b):
         "payment_reconciled",
         {"payment_id": p["id"], "outcome": b.outcome, "evidence": b.evidence, "basis": b.basis},
     )
-    return c.bump(c.order(oid=p["order_id"]))
+    return payment_version(c, c.order(oid=p["order_id"]), p["direction"], b.outcome)
 
 
-@post("/orders/{oid}/settlements", s.Settlement, "leader")
-def settlement(c, b):
-    o = c.order(b.expected_version)
-    if o["status"] != "delivered":
-        fail(409, "delivery_required")
-    if not d.one(
-        c.db,
-        d.approvals,
-        order_id=o["id"],
-        subject="delivery",
-        version=o["revision"],
-        decision="approve",
-    ):
-        fail(409, "buyer_delivery_confirmation_required")
+def settlement_snapshot(c, o, actual_cost, reviewed_costs):
     q = latest(c, d.quotes, o)
+    if not q or not q["snapshot"].get("policy_id"):
+        fail(409, "quote_required")
     payout = {}
     policy = c.local(d.policies, q["snapshot"]["policy_id"])
     if policy["rule"]["kind"] == "surplus":
-        if b.actual_cost_paise is None or not b.reviewed_costs:
+        if actual_cost is None or not reviewed_costs:
             fail(409, "actual_cost_review_required")
         received = sum(
             p["amount_paise"]
@@ -384,21 +407,51 @@ def settlement(c, b):
             )
         )
         try:
-            payout = distribute(received - b.actual_cost_paise, policy["rule"]["weights"])
+            payout = distribute(received - actual_cost, policy["rule"]["weights"])
         except ValueError:
             fail(409, "surplus_requires_review")
-    people = d.rows(c.db, d.memberships, group_id=c.group, role="member", status="active")
-    summaries = {
-        m["user_id"]: ledger(c, m["user_id"], o["id"])["outstanding_paise"]
-        + payout.get(m["user_id"], 0)
-        for m in people
+    # Display every amount that approval will recognize, even if a worker left.
+    # The payout flow separately requires active membership before releasing funds.
+    people = {
+        m["user_id"]
+        for m in d.rows(c.db, d.memberships, group_id=c.group, role="member", status="active")
     }
-    data = {
-        "actual_cost_paise": b.actual_cost_paise,
+    # Read the order once instead of issuing two additional queries per worker
+    # while holding the group write lock during both proposal and approval.
+    scope = {"group_id": c.group, "order_id": o["id"]}
+    earned, payments = defaultdict(list), defaultdict(list)
+    for line in d.rows(c.db, d.entitlements, **scope):
+        earned[line["member_id"]].append(line)
+    for row in d.rows(c.db, d.payments, direction="member_payment", **scope):
+        payments[row["member_id"]].append(row)
+    summaries = {
+        who: account(earned[who], payments[who])["outstanding_paise"] + payout.get(who, 0)
+        for who in sorted(people | payout.keys() | earned.keys())
+    }
+    return {
+        "actual_cost_paise": actual_cost,
         "members": summaries,
         "surplus": payout,
         "policy_id": policy["id"],
     }
+
+
+@post("/orders/{oid}/settlements", s.Settlement, "leader")
+def settlement(c, b):
+    o = c.order(b.expected_version)
+    if o["status"] not in ("delivered", "settlement_pending"):
+        fail(409, "delivery_required")
+    if not d.one(
+        c.db,
+        d.approvals,
+        order_id=o["id"],
+        subject="delivery",
+        version=o["revision"],
+        decision="approve",
+    ):
+        fail(409, "buyer_delivery_confirmation_required")
+    data = settlement_snapshot(c, o, b.actual_cost_paise, b.reviewed_costs)
+    cancel_proposal(c, o, "revised")
     sid = d.insert(
         c.db,
         d.settlements,
@@ -412,7 +465,7 @@ def settlement(c, b):
     return {
         **c.bump(o, status="settlement_pending"),
         "settlement_id": sid,
-        "distribution": summaries,
+        "distribution": data["members"],
     }
 
 
@@ -422,6 +475,19 @@ def approve_settlement(c, b):
     o = c.order(b.expected_version, st["order_id"])
     if st["status"] != "proposed" or o["status"] != "settlement_pending":
         fail(409, "settlement_not_pending")
+    # Revalidate even proposals created on older versions that may have missed
+    # an intervening payment or correction. New zero-balance members do not matter.
+    snapshot = st["snapshot"]
+    current = settlement_snapshot(c, o, snapshot.get("actual_cost_paise"), True)
+    if (
+        current["policy_id"] != snapshot.get("policy_id")
+        or current["surplus"] != snapshot.get("surplus")
+        or any(
+            current["members"].get(uid, 0) != snapshot["members"].get(uid, 0)
+            for uid in current["members"].keys() | snapshot["members"].keys()
+        )
+    ):
+        fail(409, "payout_balance_changed")
     approved_at = d.now()
     for who, amount in st["snapshot"]["surplus"].items():
         d.insert(

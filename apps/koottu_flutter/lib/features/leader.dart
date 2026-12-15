@@ -18,9 +18,121 @@ class Leader extends ConsumerStatefulWidget {
 
 class _LeaderState extends ConsumerState<Leader> with ApiActions {
   Session get api => ref.read(sessionProvider);
+  final orderPages = <String>[];
+  int? orderGeneration;
+  final answeredRequests = <String>{};
+
+  List<Widget> joinRequests(Json data) {
+    if (api.role != 'leader') return const [];
+    final requests = (data['join_requests'] as List? ?? const [])
+        .whereType<Json>()
+        .where(
+          (r) => r['role'] == 'member' && !answeredRequests.contains(r['id']),
+        )
+        .toList();
+    if (requests.isEmpty) return const [];
+    return [
+      heading(context, 'joinRequests'),
+      for (final request in requests) joinCard(request),
+    ];
+  }
+
+  Widget joinCard(Json request) {
+    final c = context;
+    final id = request['id'] as String;
+    final generation = api.generation;
+    final owner = api.person;
+    final group = api.me?['group'];
+    final groupId = group?['id'];
+    bool current() =>
+        mounted &&
+        api.generation == generation &&
+        api.token != null &&
+        api.role == 'leader' &&
+        api.person == owner &&
+        groupId != null &&
+        groupId == api.me?['group']?['id'] &&
+        (api.selectedGroup == null || api.selectedGroup == groupId);
+
+    // Keep a self-chosen display name separate from both verified identifiers.
+    final name = (request['name'] as String? ?? '')
+        .replaceAll(RegExp(r'[\r\n\u2028-\u202e\u2066-\u2069]'), ' ')
+        .trim();
+    final contact = request['contact'] as String;
+    final invited = request['invited_contact'] as String;
+    Future<void> respond(bool approve) => act(() async {
+      if (!current() || answeredRequests.contains(id)) return;
+      final confirmed = await confirmDialog(
+        c,
+        approve ? 'joinRequestApprove' : 'joinRequestDecline',
+        [
+          tr(c, approve ? 'joinConfirmApprove' : 'joinConfirmDecline'),
+          group['name'],
+          '${tr(c, "joinVerifiedContact")}\n$contact',
+          '${tr(c, "joinInvitedContact")}\n$invited',
+        ].join('\n\n'),
+      );
+      if (!confirmed || !current()) return;
+      try {
+        final result = await api.request(
+          'POST',
+          '/join-requests/${Uri.encodeComponent(id)}/respond',
+          body: {'decision': approve ? 'approve' : 'decline'},
+        );
+        if (!current()) return;
+        if (result['status'] != (approve ? 'approved' : 'declined')) {
+          throw const ApiIssue('request_failed', 409);
+        }
+        // Load retains old data during refresh. Never offer the same action twice.
+        answeredRequests.add(id);
+        if (c.mounted) {
+          ScaffoldMessenger.of(c).showSnackBar(
+            SnackBar(
+              content: Text(tr(c, approve ? 'joinApproved' : 'joinDeclined')),
+            ),
+          );
+        }
+      } on ApiIssue catch (e) {
+        if (!current()) return;
+        // Another leader may already have handled or revoked this invitation.
+        if (const {404, 409, 410}.contains(e.status)) epoch++;
+        rethrow;
+      }
+    });
+
+    return Panel(
+      StackList([
+        if (name.isNotEmpty)
+          Text(
+            name,
+            style: Theme.of(c).textTheme.titleMedium,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+        figure(c, tr(c, 'joinVerifiedContact'), contact),
+        figure(c, tr(c, 'joinInvitedContact'), invited),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            FilledButton(
+              onPressed: busy ? null : () => respond(true),
+              child: Text(tr(c, 'joinRequestApprove')),
+            ),
+            TextButton(
+              onPressed: busy ? null : () => respond(false),
+              child: Text(tr(c, 'joinRequestDecline')),
+            ),
+          ],
+        ),
+      ], gap: 6),
+      key: ValueKey(id),
+    );
+  }
 
   Future<void> inviteMember(Json group) async {
     final c = context;
+    final generation = api.generation;
     final phoneEnabled = api.phoneEnabled;
     final invitation = await edit(c, 'invite', [
       Input(
@@ -48,7 +160,9 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
         },
       ),
     ], submit: 'createInvitation');
-    if (invitation == null || !c.mounted) return;
+    if (invitation == null || !c.mounted || generation != api.generation) {
+      return;
+    }
     final recipient = invitation['email'] as String;
     if (phoneEnabled && !recipient.contains('@')) {
       if (invitation['delivery'] != 'whatsapp') {
@@ -87,7 +201,7 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
       context: c,
       builder: (dialog) => AlertDialog(
         title: Text(tr(dialog, 'inviteViaWhatsApp')),
-        content: SelectableText(message),
+        content: SingleChildScrollView(child: SelectableText(message)),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialog),
@@ -192,7 +306,7 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
     final c = context;
     final orders = List<Json>.from(
       data['items'],
-    ).where((o) => o['status'] != 'closed').toList();
+    ).where((o) => !['cancelled', 'closed'].contains(o['status'])).toList();
     orders.sort(
       (a, b) => (a['status'] == 'in_production' ? 0 : 1).compareTo(
         b['status'] == 'in_production' ? 0 : 1,
@@ -233,9 +347,13 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
       ),
     ]);
     return Load('/me/tasks?view=active', (inbox) {
+      final requests = joinRequests(inbox);
       final tasks = List<Json>.from(
         inbox['items'],
       ).where((r) => r['status'] != 'done').toList();
+      final otherTasks = tasks.where(
+        (t) => requests.isEmpty || t['kind'] != 'join_requested',
+      );
       final prompt = Panel(
         Row(
           children: [
@@ -252,7 +370,7 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
                   style: Theme.of(c).textTheme.titleLarge,
                 ),
                 Text(
-                  '${orders.length} ${tr(c, "activeOrders")} · ${inbox['active_count'] ?? tasks.length} ${tr(c, "pendingActions")}',
+                  '${data['active_count'] ?? orders.length} ${tr(c, "activeOrders")} · ${inbox['active_count'] ?? tasks.length} ${tr(c, "pendingActions")}',
                 ),
               ], gap: 3),
             ),
@@ -264,7 +382,7 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
         heading(c, 'activeOrders'),
         if (orders.isEmpty) Notice(tr(c, 'emptyOrders')),
         for (final o in orders.take(2)) orderCard(o),
-        if (tasks.isNotEmpty)
+        if (otherTasks.isNotEmpty)
           InkWell(
             onTap: () => c.push('/inbox'),
             child: Panel(
@@ -275,7 +393,7 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
                     color: KoottuColors.amber,
                   ),
                   const SizedBox(width: 10),
-                  Expanded(child: Text(tr(c, tasks.first['kind']))),
+                  Expanded(child: Text(tr(c, otherTasks.first['kind']))),
                   const Icon(Icons.chevron_right),
                 ],
               ),
@@ -286,6 +404,8 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
       return LayoutBuilder(
         builder: (c, b) => StackList([
           prompt,
+          ...feedback,
+          ...requests,
           if (b.maxWidth >= 790)
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -312,13 +432,20 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
   @override
   Widget build(BuildContext c) {
     final tab = widget.tab;
-    final g = ref.watch(sessionProvider).me?['group'];
+    final session = ref.watch(sessionProvider);
+    final g = session.me?['group'];
+    if (orderGeneration != session.generation || tab != 'orders') {
+      orderPages.clear();
+      orderGeneration = session.generation;
+    }
     Widget content;
     if (tab == 'team') {
       content = Load(
         '/team',
         (data) => StackList([
           heading(c, 'team'),
+          ...feedback,
+          ...joinRequests(data),
           for (final m in data['items'])
             Panel(
               ListTile(
@@ -341,25 +468,30 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
               ),
             ),
           for (final invite in data['invites'] as List? ?? [])
-            ListTile(
-              title: Text(invite['email']),
-              subtitle: Text(
-                [
-                  tr(c, invite['role']),
-                  if (invite['email_status'] != null)
-                    tr(c, 'invite_email_${invite['email_status']}'),
-                ].join(' · '),
-              ),
-              trailing: TextButton(
-                child: Text(tr(c, 'revoke')),
-                onPressed: () => act(() async {
-                  await api.request(
-                    'POST',
-                    '/invites/${invite['id']}/revoke',
-                    body: {},
-                  );
-                }),
-              ),
+            Panel(
+              StackList([
+                subheading(c, 'pendingInvitation'),
+                Text(invite['email']),
+                Text(
+                  [
+                    tr(c, invite['role']),
+                    if (invite['email_status'] != null)
+                      tr(c, 'invite_email_${invite['email_status']}'),
+                  ].join(' · '),
+                ),
+                TextButton(
+                  onPressed: busy
+                      ? null
+                      : () => act(() async {
+                          await api.request(
+                            'POST',
+                            '/invites/${invite['id']}/revoke',
+                            body: {},
+                          );
+                        }),
+                  child: Text(tr(c, 'revoke')),
+                ),
+              ], gap: 4),
             ),
           for (final member in data['items'])
             if (member['id'] != api.person)
@@ -402,9 +534,16 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
                 final members = List<Json>.from(
                   data['items'],
                 ).where((m) => m['role'] == 'member');
+                if (members.isEmpty) throw const ApiIssue('needMember', 422);
                 final w = await edit(c, 'weights', [
                   for (final m in members)
-                    Input(m['id'], m['name'], kind: 'int'),
+                    Input(
+                      m['id'],
+                      m['name'],
+                      kind: 'int',
+                      min: 1,
+                      max: 10000000,
+                    ),
                 ]);
                 if (w == null) return;
                 for (final e in w.entries) {
@@ -425,7 +564,6 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
             Icons.share_outlined,
             () => c.push('/leader/capabilities'),
           ),
-          ...feedback,
         ]),
         epoch: epoch,
       );
@@ -442,16 +580,36 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
           linkCard(c, tr(c, e.$1), '', e.$3, () => c.push(e.$2)),
       ]);
     } else if (tab == 'orders') {
+      final path = orderPages.isEmpty
+          ? '/orders'
+          : '/orders?cursor=${Uri.encodeQueryComponent(orderPages.last)}';
       content = Load(
-        '/orders',
+        path,
         (v) => StackList([
           ActionButton('newOrder', Icons.add, () => c.push('/orders/new')),
           if (v['items'].isEmpty) Notice(tr(c, 'emptyOrders')),
           for (final o in v['items']) orderCard(o),
+          if (orderPages.isNotEmpty || v['next_cursor'] != null)
+            Wrap(
+              spacing: 8,
+              children: [
+                if (orderPages.isNotEmpty)
+                  TextButton(
+                    onPressed: () => setState(() => orderPages.removeLast()),
+                    child: Text(tr(c, 'previousPage')),
+                  ),
+                if (v['next_cursor'] case final String next)
+                  TextButton(
+                    onPressed: () => setState(() => orderPages.add(next)),
+                    child: Text(tr(c, 'nextPage')),
+                  ),
+              ],
+            ),
         ]),
+        key: ValueKey(path),
       );
     } else {
-      content = Load('/orders', home, epoch: epoch);
+      content = Load('/orders?view=active&limit=2', home, epoch: epoch);
     }
     return PageFrame(
       tab == 'home' ? 'groupLeader' : tab,

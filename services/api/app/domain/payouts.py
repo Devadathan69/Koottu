@@ -90,7 +90,7 @@ def reference(c, value, *, omit_payment=None):
     if not value or not value.strip():
         fail(422, "payment_reference_required")
     hashed = fingerprint(value)
-    for row in d.rows(c.db, d.payments, group_id=c.group, direction="member_payment"):
+    for row in d.rows(c.db, d.payments, group_id=c.group):
         # Existing databases can contain unnormalized legacy evidence. Avoid a destructive
         # rewrite while making new references unique across orders within this group.
         prior = row["reference_hash"] or (row["evidence"] and fingerprint(row["evidence"]))
@@ -102,10 +102,14 @@ def reference(c, value, *, omit_payment=None):
 def manual(c, order, b):
     if b.paid_on and b.paid_on > day(d.now()):
         fail(422, "invalid_payment_date")
-    if not b.member_id:
-        return None
     if b.paid_on and not b.method:
         fail(422, "payment_reference_required")
+    if not b.member_id:
+        # A buyer has no worker account that can confirm receipt. A field
+        # transaction must support either a bank statement or a cash witness.
+        if c.settings.mode != "demo" and b.method == "other" and b.status != "failed":
+            fail(422, "independent_evidence_required")
+        return reference(c, b.evidence) if b.evidence is not None or b.paid_on else None
     hashed = None
     if b.evidence or b.paid_on or c.settings.mode != "demo":
         hashed = reference(c, b.evidence)

@@ -4,20 +4,17 @@ import sqlalchemy as sa
 
 from .. import db as d, schemas as s
 from ..context import get, post
-from ..domain.batches import commitments, state
+from ..domain.availability import today
+from ..domain.batches import OPEN_CHANGES, change_pending, check_amount, commitments, state
 from ..domain.engines import ripple
 from ..security import fail, digest, opaque
 from .orders import latest
 from ..domain.process import limiting_stage
 from ..adapters.verified_buyer import verify
 
-OPEN = ("investigating", "awaiting_approval", "approved", "declined_pending_review")
-
 
 def propose(c, o, message):
-    if o["status"] not in ("agreed", "in_production") or any(
-        x["status"] in OPEN for x in d.rows(c.db, d.changes, order_id=o["id"])
-    ):
+    if o["status"] not in ("agreed", "in_production") or change_pending(c, o):
         fail(409, "change_not_available")
     cid = d.insert(
         c.db,
@@ -50,12 +47,7 @@ def change(c, b):
 def analyze(c, b):
     ch = c.local(d.changes, c.params["cid"])
     o = c.order(b.expected_version, ch["order_id"])
-    if ch["revision"] != o["revision"] or ch["status"] not in (
-        "investigating",
-        "awaiting_approval",
-        "approved",
-        "declined_pending_review",
-    ):
+    if ch["revision"] != o["revision"] or ch["status"] not in OPEN_CHANGES:
         fail(409, "stale_change")
     states = state(c, o, b.batch_ids, b.handling)
     chosen = [row for row in states if row["affected"]]
@@ -75,6 +67,7 @@ def analyze(c, b):
         b.minutes_per_unit,
         q["total_paise"],
     )
+    check_amount(effect["revised_value_paise"])
     f = c.spec(o)["fields"]
     buyer = c.local(d.buyers, o["buyer_id"])
     relations = commitments(c, o, states)
@@ -108,10 +101,13 @@ def analyze(c, b):
     for aid, relation in affected.items():
         assignment = c.local(d.assignments, aid)
         if assignment["operation"] == limiting_stage(f):
+            extra = relation["remaining"] * b.labour_per_unit_paise
+            base = assignment["rate_paise"]
+            if policy["rule"]["kind"] == "piece":
+                base *= relation["remaining"]
+            check_amount(base + extra)
             person = relation["member_id"]
-            account_effects[person] = (
-                account_effects.get(person, 0) + relation["remaining"] * b.labour_per_unit_paise
-            )
+            account_effects[person] = account_effects.get(person, 0) + extra
     required = sorted({c.user, *[a["member_id"] for a in affected.values()]})
     impact = {
         **effect,
@@ -132,7 +128,7 @@ def analyze(c, b):
         "options": options,
     }
     needs_facts = c.settings.mode != "demo" and (
-        cash_gap != 0 or capacity_gap != 0 or b.revised_due < d.now().date()
+        cash_gap != 0 or capacity_gap != 0 or b.revised_due.isoformat() < today()
     )
     status = "investigating" if needs_facts else "awaiting_approval"
     version = ch["proposal_version"] + 1
@@ -249,6 +245,7 @@ def apply(c, b):
     if ch["status"] != "approved" or ch["revision"] != o["revision"]:
         fail(409, "approvals_or_base_changed")
     impact = ch["impact"]
+    check_amount(impact["revised_value_paise"])
     states = state(c, o, impact.get("batch_ids"), impact.get("handling", "alter"))
     chosen = [r for r in states if r["affected"]]
     if sum(r["remaining"] for r in chosen) != impact["affected_quantity"]:
@@ -266,7 +263,8 @@ def apply(c, b):
     }:
         fail(409, "assignment_approvals_changed")
     revision = o["revision"] + 1
-    f = c.spec(o)["fields"]
+    original = latest(c, d.quotes, o)
+    f = quoted_fields(c.spec(o)["fields"], original)
     edits = impact.get(
         "amended_fields", {"finish": impact["proposed_finish"], "due": impact["revised_due"]}
     )
@@ -313,7 +311,6 @@ def apply(c, b):
                 "terms": terms,
             },
         )
-    original = latest(c, d.quotes, o)
     snapshot = {
         **original["snapshot"],
         "cost_paise": original["snapshot"]["cost_paise"] + impact["additional_paise"],
@@ -362,6 +359,7 @@ def apply(c, b):
             revised_rate = a["rate_paise"] + increment * relation["remaining"]
         elif rule == "surplus":
             revised_rate = 0
+        check_amount(revised_rate * (relation["remaining"] if rule == "piece" else 1))
         d.insert(
             c.db,
             d.assignments,
@@ -409,6 +407,36 @@ def apply(c, b):
     return {**c.bump(o, revision=revision, status="agreed"), "receipt": receipt}
 
 
+def delivery_verdict(c, order):
+    scope = dict(order_id=order["id"], subject="delivery", version=order["revision"])
+    approved = d.one(c.db, d.approvals, **scope, decision="approve")
+    if not approved and order["status"] == "paused":
+        return d.one(c.db, d.approvals, **scope, decision="decline")
+    return approved
+
+
+@post("/orders/{oid}/resubmit-delivery", s.RetainTerms, "leader")
+def resubmit_delivery(c, b):
+    order = c.order(b.expected_version)
+    verdict = delivery_verdict(c, order)
+    if order["status"] != "paused" or not verdict or verdict["decision"] != "decline":
+        fail(409, "delivery_not_pending")
+    if not b.safety_reviewed:
+        fail(409, "safe_work_review_required")
+    # All links from the previous handover become unusable together. Reopening
+    # does not erase the prior decision or replace independent buyer approval.
+    c.db.execute(
+        d.tokens.update().filter_by(
+            group_id=c.group, order_id=order["id"], subject="delivery", revision=order["revision"],
+        ).values(revoked=True)
+    )
+    c.emit(
+        c.group, order["id"], "delivery_resubmitted",
+        {"revision": order["revision"], "reason": b.reason},
+    )
+    return c.bump(order, status="delivered")
+
+
 @post("/orders/{oid}/review-links", s.ReviewLink, "leader")
 def review_link(c, b):
     o = c.order(b.expected_version)
@@ -417,6 +445,8 @@ def review_link(c, b):
     if not o["revision"] or (not q and b.subject not in ("status", "sample")):
         fail(409, "specification_or_quote_required")
     if b.subject == "sample":
+        if o["status"] in ("delivered", "settlement_pending", "closed"):
+            fail(409, "stale_review_link")
         obj = latest(c, d.samples, o)
         if not obj:
             fail(409, "sample_required")
@@ -426,6 +456,8 @@ def review_link(c, b):
     elif b.subject == "delivery":
         if o["status"] != "delivered":
             fail(409, "delivery_required")
+        if delivery_verdict(c, o):
+            fail(409, "delivery_not_pending")
         sid, revision = latest(c, d.batches, o)["id"], o["revision"]
     elif b.subject == "change":
         ch = c.local(d.changes, b.change_id, order_id=o["id"], status="awaiting_approval")
@@ -499,10 +531,21 @@ def review_scope(c, token):
     return t, o, obj
 
 
+def quoted_fields(fields, quotation):
+    # A replacement quote may change the unit price without rewriting the
+    # confirmed specification. Buyer links and amendment receipts need that price.
+    snapshot = quotation["snapshot"] if quotation else {}
+    return {
+        **fields,
+        "unit_price_paise": snapshot.get("offered_price_paise", fields["unit_price_paise"]),
+    }
+
+
 @get("/review/{token}")
 def review(c):
     t, o, obj = review_scope(c, c.params["token"])
-    f = c.spec(o)["fields"]
+    quotation = latest(c, d.quotes, o)
+    f = quoted_fields(c.spec(o)["fields"], quotation)
     data = {
         "title": o["title"],
         "subject": t["subject"],
@@ -525,7 +568,7 @@ def review(c):
                 "sample_required",
             )
         },
-        "original_value_paise": (latest(c, d.quotes, o) or {}).get("total_paise"),
+        "original_value_paise": (quotation or {}).get("total_paise"),
     }
     from ..domain.batches import lots
 
@@ -557,12 +600,10 @@ def review(c):
                 },
             }
         )
-    if t["subject"] == "quote":
-        data["fields"]["unit_price_paise"] = obj["snapshot"].get(
-            "offered_price_paise", f["unit_price_paise"]
-        )
     data["order_status"] = o["status"]
-    if t["subject"] == "status":
+    if t["subject"] == "status" or (
+        t["subject"] == "sample" and o["status"] in ("delivered", "settlement_pending", "closed")
+    ):
         data["status"] = "read_only"
     if t["subject"] == "sample":
         data["sample"] = {
@@ -574,8 +615,15 @@ def review(c):
             from ..adapters.storage import signed
 
             data["sample"]["media"] = signed(
-                c.settings, c.row(d.media, obj["media_id"], group_id=o["group_id"])
+                c.settings,
+                c.row(d.media, obj["media_id"], group_id=o["group_id"], owner_id=obj["reviewer"]),
             )
+    if t["subject"] == "delivery":
+        verdict = delivery_verdict(c, o)
+        if verdict or o["status"] != "delivered":
+            data["status"] = "read_only"
+        data["own_decision"] = verdict if verdict and verdict["actor_id"] == c.user else None
+        return data
     data["own_decision"] = d.one(
         c.db,
         d.approvals,
@@ -605,6 +653,8 @@ def buyer_decide(c, b):
     if t["subject"] == "status":
         fail(403, "status_link_read_only")
     if t["subject"] == "sample":
+        if o["status"] in ("delivered", "settlement_pending", "closed"):
+            fail(409, "stale_review_link")
         d.insert(
             c.db,
             d.approvals,
@@ -625,7 +675,7 @@ def buyer_decide(c, b):
         )
         return {**c.bump(o), "status": "recorded"}
     if t["subject"] == "delivery":
-        if o["status"] != "delivered":
+        if o["status"] != "delivered" or delivery_verdict(c, o):
             fail(409, "delivery_not_pending")
         d.insert(
             c.db,
@@ -633,7 +683,8 @@ def buyer_decide(c, b):
             group_id=o["group_id"],
             order_id=o["id"],
             subject="delivery",
-            subject_id=obj["id"],
+            # A reviewed retry is a new decision, even for the same batch and buyer.
+            subject_id=t["id"],
             version=b.revision,
             actor_id=c.user,
             decision=b.decision,

@@ -59,12 +59,35 @@ IntakeBusiness = Literal["food", "bags", "other"]
 ClockTime = Annotated[str, StringConstraints(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
 
 
+def explicit_yes(value):
+    # Literal[True] by itself also accepts the JSON number 1.
+    if value is not True:
+        raise ValueError("Explicit confirmation required.")
+    return value
+
+
+def calendar_day(value):
+    # Numeric values would otherwise be interpreted as Unix timestamps.
+    if type(value) is date:
+        return value
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError("Use a calendar date in YYYY-MM-DD format.")
+    return value
+
+
+Confirmation = Annotated[Literal[True], BeforeValidator(explicit_yes)]
+Day = Annotated[date, BeforeValidator(calendar_day)]
+Revision = Annotated[int, Field(strict=True, gt=0)]
+Measurement = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Consumption = Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=4)]
+
+
 class Body(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
 class Version(Body):
-    expected_version: Annotated[int, Field(gt=0)]
+    expected_version: Revision
 
 
 class Login(Body):
@@ -106,16 +129,27 @@ class Invite(Body):
     )
 
 
-class Join(Body):
+class InviteToken(Body):
     token: Text
+
+
+class JoinRequest(InviteToken):
+    expected_contact: Contact | None = None
+
+
+class JoinReview(Body):
+    decision: Literal["approve", "decline"]
+
+
+class Join(InviteToken):
     decision: Literal["accept", "decline"]
 
 
 class Preferences(Body):
     locale: Locale | None = None
-    notify: bool = False
-    quiet_start: int = Field(default=21, ge=0, le=23)
-    quiet_end: int = Field(default=8, ge=0, le=23)
+    notify: bool = Field(default=False, strict=True)
+    quiet_start: int = Field(default=21, ge=0, le=23, strict=True)
+    quiet_end: int = Field(default=8, ge=0, le=23, strict=True)
     timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=100)
 
 
@@ -141,19 +175,19 @@ class Fields(Body):
     quantity: Qty
     unit: Text
     unit_price_paise: PosMoney
-    due: date
+    due: Day
     advance_paise: Money | None = None
     material: Text
     dimensions: Text
     finish: Text
     criteria: Text
-    sample_required: bool = True
+    sample_required: bool = Field(default=True, strict=True)
     payment_terms: Text
 
 
 class Confirm(Version):
     fields: Fields
-    critical_fields_reviewed: Literal[True]
+    critical_fields_reviewed: Confirmation
 
 
 class GuidedAnswers(Body):
@@ -165,7 +199,7 @@ class GuidedAnswers(Body):
     price_paise: PosMoney | None = None
     price_basis: Literal["unit", "total"] | None = None
     price_status: Literal["quoted", "agreed"] | None = None
-    due: date | None = None
+    due: Day | None = None
     advance_paise: Money | None = None
     payment_terms: Text | None = None
     delivery_method: Literal["delivery", "pickup"] | None = None
@@ -193,7 +227,7 @@ class GuidedReview(Body):
 
 
 class ReviewedIntake(Body):
-    critical_fields_reviewed: Literal[True]
+    critical_fields_reviewed: Confirmation
     fields: Fields | None = None
     guided: GuidedReview | None = None
 
@@ -229,13 +263,13 @@ class Line(Body):
         "other",
     ]
     label: Text
-    quantity: Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=4)]
+    quantity: Consumption
     unit: Text
     unit_price_paise: Money | None = None
     waste_percent: Annotated[Decimal, Field(ge=0, le=100)] = Decimal(0)
     provenance: Literal["measured", "estimated", "missing"]
     sample_id: str | None = None
-    measurement: str | None = Field(default=None, max_length=80)
+    measurement: Measurement | None = None
 
     @model_validator(mode="after")
     def known_rate(self):
@@ -255,13 +289,13 @@ class Plan(Version):
     opening_cash_paise: Money | None = None
     promised_advance_paise: Money | None = None
     material_due_paise: Money | None = None
-    material_ready: bool | None = None
-    equipment_ready: bool | None = None
-    deadline_checked: bool | None = None
+    material_ready: bool | None = Field(default=None, strict=True)
+    equipment_ready: bool | None = Field(default=None, strict=True)
+    deadline_checked: bool | None = Field(default=None, strict=True)
 
 
 class Available(Body):
-    day: date
+    day: Day
     capacity: Money
     skills: list[Op] = Field(min_length=1, max_length=5)
 
@@ -278,12 +312,12 @@ class Assign(Version):
     member_id: Text
     operation: Op
     quantity: Qty
-    due: date
+    due: Day
     rate_paise: Money
 
 
 class Respond(Body):
-    revision: int = Field(gt=0)
+    revision: Revision
     decision: Literal["accept", "decline", "counter"]
     counter: Qty | None = None
 
@@ -298,22 +332,18 @@ class Sample(Version):
     decision: Literal["accepted", "rejected"]
     criteria: Text
     media_id: str | None = None
-    observations: dict[str, Decimal] = Field(default_factory=dict, max_length=12)
-
-    @model_validator(mode="after")
-    def measured_values(self):
-        if any(
-            not value.is_finite() or value <= 0 or len(label) > 80
-            for label, value in self.observations.items()
-        ):
-            raise ValueError("Record positive sample measurements with units.")
-        return self
+    observations: dict[Measurement, Consumption] = Field(default_factory=dict, max_length=12)
 
 
 class Progress(Body):
-    event_id: Annotated[str, StringConstraints(pattern=r"^[a-fA-F0-9-]{36}$")]
+    event_id: Annotated[
+        str,
+        StringConstraints(
+            to_lower=True, pattern=r"^[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}$"
+        ),
+    ]
     assignment_id: Text
-    revision: int = Field(gt=0)
+    revision: Revision
     delta: Qty
     occurred_at: datetime
 
@@ -341,21 +371,21 @@ class Analyze(Version):
     proposed_dimensions: Text | None = None
     proposed_criteria: Text | None = None
     proposed_payment_terms: Text | None = None
-    available_extra_minutes: int | None = Field(default=None, ge=0)
+    available_extra_minutes: int | None = Field(default=None, ge=0, strict=True)
     cash_available_paise: Money | None = None
     proposed_finish: Text
     affected_quantity: Qty
     material_per_unit_paise: Money
     labour_per_unit_paise: Money
-    minutes_per_unit: int = Field(ge=0, le=10000000)
-    revised_due: date
+    minutes_per_unit: int = Field(ge=0, le=10000000, strict=True)
+    revised_due: Day
     handling: Literal["alter", "reuse", "remake"]
-    counts_confirmed: Literal[True]
-    rates_confirmed: Literal[True]
+    counts_confirmed: Confirmation
+    rates_confirmed: Confirmation
 
 
 class Decision(Body):
-    revision: int = Field(gt=0)
+    revision: Revision
     decision: Literal["approve", "decline"]
 
 
@@ -382,40 +412,40 @@ class Correction(Body):
 
 
 class Resolve(Body):
-    adjustment_paise: int = Field(ge=-(10**12), le=10**12)
+    adjustment_paise: int = Field(strict=True, ge=-(10**12), le=10**12)
     reason: Text
 
 
 class Payment(Version):
-    paid_on: date | None = Field(default=None, exclude_if=lambda value: value is None)
+    paid_on: Day | None = Field(default=None, exclude_if=lambda value: value is None)
     direction: Literal["buyer_receipt", "member_payment"]
-    member_id: str | None = None
+    member_id: Text | None = None
     amount_paise: PosMoney
     status: Literal["proposed", "approved", "initiated", "failed", "unknown", "confirmed"]
     evidence: str | None = Field(default=None, max_length=400)
-    reviewed: bool = False
+    reviewed: bool = Field(default=False, strict=True)
     method: Literal["cash", "bank", "upi", "other"] | None = None
 
     @model_validator(mode="after")
     def evidence_check(self):
-        if self.paid_on and self.member_id and not self.reviewed:
-            raise ValueError("Review the dated worker payment before recording it.")
+        if self.paid_on and not self.reviewed:
+            raise ValueError("Review the dated payment before recording it.")
         if self.status == "confirmed" and (not self.reviewed or not self.evidence):
             raise ValueError("A confirmed payment requires reviewed evidence.")
-        if (self.direction == "member_payment") != bool(self.member_id):
+        if (self.direction == "member_payment") != (self.member_id is not None):
             raise ValueError("Choose a member for member payments only.")
         return self
 
 
 class Settlement(Version):
     actual_cost_paise: Money | None = None
-    reviewed_costs: bool = False
+    reviewed_costs: bool = Field(default=False, strict=True)
 
 
 class Evidence(Body):
     basis: Literal["recipient", "bank_statement", "cash_witness"] | None = None
     evidence: Text
-    reviewed: Literal[True]
+    reviewed: Confirmation
     outcome: Literal["confirmed", "failed"]
 
 
@@ -424,7 +454,7 @@ class Assisted(Body):
     scope: list[Literal["order_draft", "progress_draft", "account_explanation"]] = Field(
         min_length=1, max_length=3
     )
-    minutes: int = Field(ge=1, le=30)
+    minutes: int = Field(ge=1, le=30, strict=True)
 
 
 class Consent(Body):
@@ -459,7 +489,7 @@ class MediaIntent(Body):
         "image/jpeg",
         "application/pdf",
     ]
-    size: int = Field(gt=0, le=5 * 1024 * 1024)
+    size: int = Field(gt=0, le=5 * 1024 * 1024, strict=True)
 
 
 class Transcribe(Body):
@@ -469,17 +499,17 @@ class Transcribe(Body):
 
 class RetainTerms(Version):
     reason: Text
-    safety_reviewed: bool
+    safety_reviewed: bool = Field(strict=True)
 
 
 class ProfileConsent(Body):
     name: Text
     version: Literal["pilot-1"]
-    agree: Literal[True]
+    agree: Confirmation
 
 
 class Removal(Body):
-    confirm: Literal[True]
+    confirm: Confirmation
 
 
 class MembershipEdit(Body):

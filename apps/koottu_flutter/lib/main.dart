@@ -117,6 +117,7 @@ GoRouter routes(Session s) => GoRouter(
       builder: (_, st) => SignIn(
         st.pathParameters['role']!,
         next: st.uri.queryParameters['next'],
+        inviteChannel: st.uri.queryParameters['channel'],
       ),
     ),
     GoRoute(

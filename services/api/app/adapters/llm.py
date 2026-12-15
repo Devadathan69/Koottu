@@ -35,11 +35,16 @@ def call(system, message, definitions, choice="auto"):
         )
         response.raise_for_status()
         output = response.json()["choices"][0]["message"]
+        if not isinstance(output, dict):
+            raise ValueError("Invalid completion message")
         calls = output.get("tool_calls") or []
-        if len(calls) > 1:
+        if not isinstance(calls, list) or len(calls) > 1:
             raise ValueError("Expected one tool")
         if not calls:
-            return None, {}, str(output.get("content") or "")[:1200]
+            question = output.get("content")
+            if not isinstance(question, str) or not question.strip():
+                raise ValueError("No usable response")
+            return None, {}, question.strip()[:1200]
         fn = calls[0]["function"]
         args = json.loads(fn["arguments"])
         if fn["name"] not in {d["name"] for d in definitions} or not isinstance(args, dict):

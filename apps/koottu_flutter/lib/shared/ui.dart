@@ -214,9 +214,9 @@ class _LoadState extends ConsumerState<Load> {
   late int sessionGeneration;
   Timer? timer;
   late final AppLifecycleListener lifecycle;
-  bool pending = false;
+  int pending = 0;
   void refresh() {
-    if (!mounted || pending || ModalRoute.of(context)?.isCurrent == false) {
+    if (!mounted || pending > 0 || ModalRoute.of(context)?.isCurrent == false) {
       return;
     }
     final state = WidgetsBinding.instance.lifecycleState;
@@ -236,11 +236,11 @@ class _LoadState extends ConsumerState<Load> {
   }
 
   Future<Json> fetch() async {
-    pending = true;
+    pending++;
     try {
       return await ref.read(sessionProvider).read(widget.path);
     } finally {
-      pending = false;
+      pending--;
     }
   }
 
@@ -269,7 +269,9 @@ class _LoadState extends ConsumerState<Load> {
       future = fetch();
     }
     return FutureBuilder<Json>(
-      key: ValueKey(current),
+      // Retain the current data on refresh, but never show another order's
+      // data while a new path is loading.
+      key: ValueKey((current, widget.path)),
       future: future,
       builder: (c, s) {
         if (!s.hasData && !s.hasError) {

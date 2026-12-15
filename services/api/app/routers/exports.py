@@ -57,6 +57,13 @@ from .. import schemas as s
 import sqlalchemy as sa
 
 
+def payout_lines(db, **scope):
+    return [
+        {k: v for k, v in line.items() if k != "recipient_ref"}
+        for line in d.rows(db, d.payout_lines, **scope)
+    ]
+
+
 @get("/me/export")
 def personal_export(c):
     uid = c.user
@@ -71,10 +78,7 @@ def personal_export(c):
         "experience": d.rows(c.db, d.skill_events, member_id=uid),
         "capability_consent": d.rows(c.db, d.capability_consents, member_id=uid),
         "payments": d.rows(c.db, d.payments, member_id=uid),
-        "payout_lines": [
-            {k: v for k, v in line.items() if k != "recipient_ref"}
-            for line in d.rows(c.db, d.payout_lines, member_id=uid)
-        ],
+        "payout_lines": payout_lines(c.db, member_id=uid),
         "corrections": d.rows(c.db, d.corrections, member_id=uid),
         "decisions": d.rows(c.db, d.approvals, actor_id=uid),
         "assistance": d.rows(c.db, d.assisted, participant_id=uid),
@@ -83,6 +87,7 @@ def personal_export(c):
 
 @get("/group/export", "leader")
 def group_export(c):
+    c.group_snapshot()
     tables = [
         d.memberships,
         d.buyers,
@@ -112,20 +117,23 @@ def group_export(c):
         d.tasks,
         d.events,
     ]
+    records = {t.name: d.rows(c.db, t, group_id=c.group) for t in tables}
+    records["payout_lines"] = payout_lines(c.db, group_id=c.group)
     return {
         "exported_at": d.now(),
         "group": c.group,
-        "records": {t.name: d.rows(c.db, t, group_id=c.group) for t in tables},
+        "records": records,
     }
 
 
 @post("/me/removal", s.Removal)
 def remove_account(c, b):
     from ..adapters.verified_buyer import verify
-    from ..domain.availability import withdraw_slots
+    from ..domain.membership import revoke_pending, withdraw_offers
+    from ..domain.join_requests import withdraw_requests
     from ..domain.experience import revoke_consent
 
-    verify(c)
+    contacts = verify(c)
     for membership in c.members:
         gid = membership["group_id"]
         c.db.execute(sa.select(d.groups.c.id).where(d.groups.c.id == gid).with_for_update())
@@ -137,9 +145,13 @@ def remove_account(c, b):
             fail(409, "another_leader_required")
     for membership in c.members:
         d.update(c.db, d.memberships, membership["id"], status="inactive")
-        withdraw_slots(c.db, membership["group_id"], c.user)
+        group = membership["group_id"]
+        withdraw_offers(c, group, c.user, deleting=True)
+        # No outstanding invitation should admit a user to an abandoned group.
+        revoke_pending(c, group, contacts=contacts if c.leaders(group) else None)
         revoke_consent(c.db, membership["group_id"], c.user)
         c.emit(membership["group_id"], membership["id"], "account_removal_requested")
+    withdraw_requests(c, c.user)
     c.db.execute(d.devices.delete().where(d.devices.c.user_id == c.user))
     c.db.execute(
         d.assisted.update()

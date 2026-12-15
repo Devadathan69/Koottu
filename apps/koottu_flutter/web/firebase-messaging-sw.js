@@ -24,7 +24,10 @@ self.addEventListener('notificationclick', event => {
     const windows = await clients.matchAll({ type: 'window', includeUncontrolled: true });
     const open = windows.find(window => {
       const url = new URL(window.url);
-      return url.origin === self.location.origin && url.pathname === '/';
+      // Never replace an invitation, OTP, draft or order review. Those tabs
+      // can contain unsaved input even when they are in the background.
+      return url.origin === self.location.origin && url.pathname === '/' && !url.search &&
+        /^#\/(?:inbox|member\/(?:home|work)|leader\/(?:home|orders))$/.test(url.hash);
     });
     if (open) {
       try {

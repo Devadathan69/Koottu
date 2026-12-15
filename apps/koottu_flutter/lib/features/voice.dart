@@ -326,6 +326,7 @@ class _VoiceCaptureState extends ConsumerState<VoiceCapture> {
     try {
       var saved = await session.draft(audioDraft);
       if (!applying()) return;
+      if (saved['key'] != null && saved['key'] != recordingId) return;
       if (saved['key'] == null) {
         await session.saveDraft(audioDraft, {
           'bytes': base64Encode(audio!),
@@ -335,11 +336,14 @@ class _VoiceCaptureState extends ConsumerState<VoiceCapture> {
       if (!applying()) return;
       if (saved['transcript'] == null) {
         await session.enqueueVoice(audioDraft, recordingId);
-        await session.synchronize(retryFailed: widget.inline != null);
+        if (!applying()) return;
+        // A manual tap on "Review or retry" must retry a failed recording,
+        // just like the per-question microphone.
+        await session.synchronize(retryFailed: true);
         if (!applying()) return;
         saved = await session.draft(audioDraft);
       }
-      if (!applying()) return;
+      if (!applying() || saved['key'] != recordingId) return;
       if (saved['transcript'] != null) {
         await widget.result(saved['transcript'], saved['media']);
         if (applying() && widget.inline != null) await discard();

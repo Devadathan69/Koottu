@@ -9,7 +9,12 @@ from sqlalchemy.orm import Session
 from services.api.app import db as d
 from services.api.app.adapters.payout_sandbox import Sandbox
 from services.api.app.domain import payouts as p
-from services.api.app.domain.payout_reconciliation import locked, reconcile, summarize
+from services.api.app.domain.payout_reconciliation import (
+    cancel_unattempted,
+    locked,
+    reconcile,
+    summarize,
+)
 from services.api.app.security import digest
 
 
@@ -37,7 +42,12 @@ def claim(engine):
             not d.one(db, d.memberships, group_id=gid, user_id=uid, role="member", status="active")
             or line["recipient_ref"] != "sandbox_" + digest(gid + "/" + uid)
         ):
-            # Do not send to a removed recipient. Look up any previously attempted transfer.
+            # A queued line has never left the ledger. Release its hold rather than
+            # retrying a departed recipient indefinitely or paying on rejoining.
+            if line["status"] == "queued":
+                cancel_unattempted(db, batch, line)
+                return None
+            # After an attempt we must preserve the hold and check provider history.
             line["lookup_only"] = True
         if line["status"] == "queued":
             p.audit(db, batch, "processing", "worker_claimed", line=lid)

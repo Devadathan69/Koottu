@@ -165,19 +165,34 @@ def see(page, label, timeout=None):
 
 def typer(page):
     editor = page.get_by_role("textbox").last
+    expect(editor).to_be_editable()
+    # A question appears just before the preceding draft save completes.
+    # Wait for Flutter's semantics update before focusing the live editor.
+    page.evaluate("""() => new Promise(resolve => requestAnimationFrame(() =>
+        requestAnimationFrame(() => resolve(true))))""")
     editor.click()
     return page.locator(COMPOSER).filter(visible=True).last
 
 
 def fill(page, value):
-    # Flutter replaces its platform editor between questions. A focus event
-    # can reach the outgoing editor until the next frame has been committed.
+    # Use the focused platform editor, never a replacement DOM node that has
+    # not yet been wired to Flutter. Check a settled value before pressing Send.
     for _ in range(3):
         editor = typer(page)
-        editor.fill(value)
-        page.wait_for_timeout(150)
-        if editor.input_value() == value:
+        page.wait_for_timeout(180)
+        if not editor.evaluate("node => node.matches(':focus')"):
+            continue
+        if editor.input_value():
+            page.keyboard.press("Control+a")
+            page.keyboard.press("Backspace")
+            page.wait_for_timeout(100)
+            if editor.input_value() or not editor.evaluate("node => node.matches(':focus')"):
+                continue
+        page.keyboard.insert_text(value)
+        page.wait_for_timeout(220)
+        if editor.input_value() == value and editor.evaluate("node => node.matches(':focus')"):
             return
+    expect(editor).to_be_focused()
     expect(editor).to_have_value(value)
 
 
@@ -300,8 +315,15 @@ def bags(page, fixture):
     )
     choose(page, "Quoted price")
     see(page, "What is the exact due date?")
-    send(page, "Friday")
+    with page.expect_response(lambda r: r.url.endswith("/orders/intake/interpret")) as clarification:
+        send(page, "Friday")
+    assert clarification.value.ok
     see(page, "Pick the exact date or enter the full date with the year.")
+    # The old text is preserved for correction. Wait for the editor to regain
+    # focus and replace it using keyboard input, as a person would on desktop.
+    editor = typer(page)
+    expect(editor).to_be_editable()
+    expect(editor).to_have_value("Friday")
     send(page, "2026-12-18")
     see(page, "Delivery or pickup?")
     choose(page, "Pickup")

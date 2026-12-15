@@ -11,6 +11,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from services.api.app import db as d
+from services.api.app.domain.agent import retire_resolved
 from services.api.app.settings import Settings
 from .invitations import deliver_invitation
 from .payouts import tick as payout_tick
@@ -136,8 +137,10 @@ def deliver(engine, settings, job, send=notify):
                 return finish("dead_letter", "push_partial" if submitted else "push_failed")
             return finish("done", "push_submitted" if submitted else "in_app_only")
 
+        if task["group_id"] != row["group_id"] or retire_resolved(db, task, now):
+            return finish("done", "push_submitted" if submitted else "in_app_only")
         active = d.one(
-            db, d.memberships, group_id=row["group_id"], user_id=profile["id"], status="active"
+            db, d.memberships, group_id=task["group_id"], user_id=profile["id"], status="active"
         )
         devices = d.rows(db, d.devices, user_id=profile["id"])
         cap = int(os.getenv("NOTIFICATION_DAILY_CAP", "5"))
@@ -218,10 +221,29 @@ def deliver(engine, settings, job, send=notify):
 def sweep(engine):
     with Session(engine) as db, db.begin():
         d.start(db)
+        now = d.now()
+        # Consent sessions expire in minutes, well before the standard one-day
+        # due time. Remove only the obsolete request, never a participant draft.
+        consent_ended = sa.exists().where(
+            d.assisted.c.id == d.tasks.c.order_id,
+            d.assisted.c.group_id == d.tasks.c.group_id,
+            d.assisted.c.participant_id == d.tasks.c.assignee_id,
+            sa.or_(d.assisted.c.expires_at <= now, d.assisted.c.status != "pending"),
+        )
         due = (
             db.execute(
                 sa.select(d.tasks)
-                .where(d.tasks.c.status == "open", d.tasks.c.due_at <= d.now())
+                .where(
+                    sa.or_(
+                        sa.and_(d.tasks.c.status == "open", d.tasks.c.due_at <= now),
+                        sa.and_(
+                            d.tasks.c.kind == "assistance_consent_requested",
+                            d.tasks.c.status != "done",
+                            consent_ended,
+                        ),
+                    )
+                )
+                .order_by(d.tasks.c.due_at, d.tasks.c.id)
                 .limit(30)
                 .with_for_update(skip_locked=True)
             )
@@ -229,7 +251,13 @@ def sweep(engine):
             .all()
         )
         for task in due:
+            if retire_resolved(db, task, now):
+                continue
             d.update(db, d.tasks, task["id"], status="overdue")
+            # A daily summary is not another overdue action. Its next
+            # scheduled summary will already cover any remaining work.
+            if task["kind"] == "daily_leader_digest":
+                continue
             key = "overdue:" + task["id"]
             if d.one(db, d.outbox, dedupe_key=key):
                 continue

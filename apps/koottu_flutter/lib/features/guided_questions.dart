@@ -13,7 +13,7 @@ Business? businessDefault(Object? value) {
   final text = value?.toString().trim().toLowerCase() ?? '';
   if (text.isEmpty) return null;
   if (RegExp(
-    r'food|cater|restaurant|bakery|meal|kitchen|ഭക്ഷണ|കാറ്ററ|खान|खाद्य',
+    r'food|cater|restaurant|canteen|bakery|meal|kitchen|ഭക്ഷണ|കാറ്ററ|കാന്റീൻ|കാന്റിന്|खान|खाद्य',
   ).hasMatch(text)) {
     return Business.food;
   }
@@ -155,10 +155,18 @@ class IntakeQuestion {
         field == AnswerField.advance && noAdvance.contains(lower)
             ? 0
             : parsePaise(
-                value.replaceFirst(
-                  RegExp(r'^(?:INR|Rs\.?)\s*', caseSensitive: false),
-                  '',
-                ),
+                value
+                    .replaceFirst(
+                      RegExp(r'^(?:INR|Rs\.?)\s*', caseSensitive: false),
+                      '',
+                    )
+                    .replaceFirst(
+                      RegExp(
+                        r'\s*(?:rupees?|രൂപ|रुपये)$',
+                        caseSensitive: false,
+                      ),
+                      '',
+                    ),
               ),
       AnswerKind.date => exactDate(value),
       AnswerKind.time => exactTime(value),
@@ -361,7 +369,10 @@ const optionalSample = IntakeQuestion(
 
 final questionByField = {for (final q in questions) q.field: q};
 final compoundReply = RegExp(
-  r'[;\n]|₹\s*\d|\b(?:rs\.?|inr)\s*\d|\d.*(?:packs?|portions?|pieces?|bags?|പാക്ക്|പീസ്)|'
+  r'[;\n]|₹\s*\d|\b(?:rs\.?|inr)\s*\d|'
+  r'\d\s*(?:packs?|packets?|portions?|servings?|plates?|meals?|pieces?|pcs|(?:cloth\s+)?bags?|box(?:es)?|sets?|kg|kilograms?)\b|'
+  r'\d\s*(?:പാക്ക്|പാക്കറ്റ്|പാക്കുകൾ|പീസ്|പോർഷൻ|പ്ലേറ്റ്|പൊതിച്ചോറ്|ഊണ്|ബാഗ്|ബാഗുകൾ|എണ്ണം|(?:തുണി\s*)?സഞ്ചി|കിലോ|ബോക്സ്|സെറ്റ്|पैक|प्लेट|पीस|बैग|किलो|बॉक्स)|'
+  r'\d\s*(?:rupees?|രൂപ|रुपये)|(?:ഒന്നിന്|ഓരോന്നിനും|പ്രതി)\s*\d|'
   r'\b(?:advance|total|pickup|delivery|buyer|material|size|finish|sample|packaging|allerg\w*)\s*[:=]|'
   r'\b(?:advance|delivery|total)\s*\d|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}\b',
   caseSensitive: false,
@@ -383,6 +394,7 @@ const noAdvance = {
   'zero advance',
   'advance illa',
   'അഡ്വാൻസ് ഇല്ല',
+  'മുൻകൂർ ഇല്ല',
   'कोई अग्रिम नहीं',
 };
 const choiceWords = {
@@ -425,18 +437,39 @@ String normalizeUnit(String value) => switch (value.toLowerCase()) {
   'packet' ||
   'packets' ||
   'പാക്ക്' ||
+  'പാക്കറ്റ്' ||
   'പാക്കുകൾ' ||
   'पैक' => 'pack',
   'portion' ||
   'portions' ||
+  'serving' ||
   'servings' ||
+  'plate' ||
   'plates' ||
+  'meal' ||
+  'meals' ||
   'പോർഷൻ' ||
+  'പ്ലേറ്റ്' ||
+  'ഊണ്' ||
+  'പൊതിച്ചോറ്' ||
   'प्लेट' => 'portion',
-  'piece' || 'pieces' || 'pcs' || 'bag' || 'bags' || 'പീസ്' || 'पीस' => 'piece',
+  'piece' ||
+  'pieces' ||
+  'pcs' ||
+  'bag' ||
+  'bags' ||
+  'പീസ്' ||
+  'എണ്ണം' ||
+  'കഷണം' ||
+  'ബാഗ്' ||
+  'ബാഗുകൾ' ||
+  'തുണിസഞ്ചി' ||
+  'സഞ്ചി' ||
+  'बैग' ||
+  'पीस' => 'piece',
   'box' || 'boxes' || 'ബോക്സ്' || 'बॉक्स' => 'box',
-  'kg' || 'kilograms' || 'കിലോ' || 'किलो' => 'kg',
-  'set' || 'sets' => 'set',
+  'kg' || 'kilogram' || 'kilograms' || 'കിലോ' || 'किलो' => 'kg',
+  'set' || 'sets' || 'സെറ്റ്' => 'set',
   _ => value,
 };
 
@@ -475,6 +508,7 @@ class GuidedDraft {
   final Json answers;
   final Set<String> skipped;
   final Json ambiguities;
+  final Json unfinished;
   final List<Json> turns, corrections;
   String composer;
   Object? composerChoice;
@@ -490,6 +524,7 @@ class GuidedDraft {
       ambiguities = Map<String, dynamic>.from(
         saved['ambiguities'] as Map? ?? {},
       ),
+      unfinished = Map<String, dynamic>.from(saved['unfinished'] as Map? ?? {}),
       turns = (saved['turns'] as List? ?? [])
           .map((item) => Map<String, dynamic>.from(item))
           .toList(),
@@ -507,6 +542,7 @@ class GuidedDraft {
     'answers': answers,
     'skipped': skipped.toList(),
     'ambiguities': ambiguities,
+    if (unfinished.isNotEmpty) 'unfinished': unfinished,
     'turns': turns,
     'corrections': corrections,
     'composer': composer,
@@ -534,7 +570,7 @@ class GuidedDraft {
             q.ready(answers) &&
             !answered(q) &&
             (!q.extra || ambiguities.containsKey(q.field.key)) &&
-            !skipped.contains(q.field.key),
+            (q.required || !skipped.contains(q.field.key)),
       )
       .firstOrNull;
 
@@ -601,7 +637,7 @@ class GuidedDraft {
     business = next;
     skipped.removeWhere(
       (key) =>
-          !applicable.any((q) => q.field.key == key) ||
+          !applicable.any((q) => q.field.key == key && !q.required) ||
           cleared.any((f) => f.key == key),
     );
     ambiguities.clear();

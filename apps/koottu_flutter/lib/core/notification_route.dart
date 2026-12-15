@@ -18,6 +18,11 @@ String notificationLocation(Object? id) =>
 String? taskDestination(String role, Json task) {
   if (role != 'leader' && role != 'member') return null;
   final kind = task['kind'];
+  if (kind == 'join_requested' ||
+      kind == 'invite_accept' ||
+      kind == 'invite_decline') {
+    return role == 'leader' ? '/leader/team' : null;
+  }
   if (kind == 'assistance_consent_requested' ||
       kind == 'assisted_draft_prepared') {
     return '/consent';
@@ -36,11 +41,17 @@ String? taskDestination(String role, Json task) {
     'confirm_affected_batches' ||
     'follow_up_change' ||
     'original_terms_retained' => '/changes',
+    'follow_up_buyer' ||
+    'buyer_rejected' ||
     'review_funding_and_capacity' => '/feasibility',
+    'delivery_approve' ||
     'correction_requested' ||
     'settlement_proposed' ||
     'review_payment_followup' ||
     'reconcile_payment_evidence' => '/accounts',
+    'buyer_approved' ||
+    'buyer_sample_approve' ||
+    'buyer_sample_decline' ||
     'progress_reported' ||
     'review_deadline_and_reallocation' ||
     'assignment_accepted' ||

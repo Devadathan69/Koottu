@@ -46,7 +46,9 @@ def movements(c):
     payments = d.rows(c.db, d.payments, group_id=c.group)
     legacy = [r for r in entries if not r["category"] or not r["recognized_at"]]
     dates = {}
-    if legacy or any(p["status"] == "confirmed" and not p["confirmed_at"] for p in payments):
+    if legacy or any(
+        p["status"] in ("confirmed", "reversed") and not p["confirmed_at"] for p in payments
+    ):
         dates = audit_dates(c)
     if legacy:
         i, p, a = d.inspections.c, d.progress.c, d.assignments.c
@@ -115,11 +117,13 @@ def movements(c):
 def report(c, year):
     start, end = date(year, 4, 1), date(year + 1, 4, 1)
     years = {year, fy(day(d.now()))}
+    # Rejoining with a different role updates the existing membership row.
+    # That must not erase previously recognized earnings or confirmed payments.
     names = dict(
         c.db.execute(
             sa.select(d.profiles.c.id, d.profiles.c.name)
             .join(d.memberships)
-            .where(d.memberships.c.group_id == c.group, d.memberships.c.role == "member")
+            .where(d.memberships.c.group_id == c.group)
         ).all()
     )
     workers, detail, gaps = {}, [], []

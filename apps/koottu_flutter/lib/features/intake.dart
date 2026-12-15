@@ -75,11 +75,11 @@ class _ManualIntake extends ConsumerStatefulWidget {
 
 class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
   final title = TextEditingController(), source = TextEditingController();
-  String? media, order;
+  String? media, order, appliedVoice;
   int version = 1;
   Json extracted = {};
   String key = uuid.v4();
-  Json? pending;
+  Json? pending, previewBase;
   late final Session api;
   late final int generation;
   bool get current => api.generation == generation;
@@ -92,10 +92,12 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
     title.text = s['title'] ?? '';
     source.text = s['source'] ?? '';
     media = s['media'];
+    appliedVoice = s['applied_voice'];
     order = s['order'];
     version = s['version'] ?? 1;
     key = s['key'] ?? key;
     extracted = Map<String, dynamic>.from(s['extracted'] ?? {});
+    previewBase = (s['preview_base'] as Map?)?.cast<String, dynamic>();
     pending = (s['manual_submission'] as Map?)?.cast<String, dynamic>();
   }
 
@@ -105,8 +107,10 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
       'title': title.text,
       'source': source.text,
       'media': media,
+      if (appliedVoice != null) 'applied_voice': appliedVoice,
       'key': key,
       'extracted': extracted,
+      if (previewBase != null) 'preview_base': previewBase,
       'mode': 'manual',
       'manual_submission': pending,
     };
@@ -132,17 +136,48 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
   }
 
   Future<void> create() async {
+    final requestText = source.text;
+    if (requestText.trim().isEmpty) throw const ApiIssue('required', 422);
+    if (requestText.runes.length > 12000) {
+      throw const ApiIssue('intakeSourceLimit', 422);
+    }
     final r = await api.request(
       'POST',
       '/orders/intake/preview',
-      body: {'source': source.text, 'language': api.language},
+      body: {'source': requestText, 'language': api.language},
     );
-    if (!mounted || !current) return;
+    if (!mounted || !current || source.text != requestText) return;
+    previewBase ??= extracted;
     extracted = {
-      ...extracted,
+      ...previewBase!,
       for (final entry in r.entries)
         if (entry.value != null) entry.key: entry.value,
     };
+    await save();
+  }
+
+  // Changing the request invalidates machine suggestions, including after a
+  // restart. Keep values entered manually or transferred from guided intake.
+  void clearPreview() {
+    if (previewBase == null) return;
+    extracted = previewBase!;
+    previewBase = null;
+  }
+
+  Future<void> appendVoice(String transcript, String id) async {
+    if (!mounted || !current || pending != null || appliedVoice == id) return;
+    setState(() {
+      final written = source.text.trimRight();
+      final spoken = transcript.trim();
+      if (written != spoken && !written.endsWith('\n$spoken')) {
+        source.text = written.isEmpty ? spoken : '$written\n$spoken';
+        clearPreview();
+      }
+      // The API accepts one attachment. Preserve a photo or PDF selected by
+      // the user and replace only a previous dictation's audio reference.
+      if (media == null || media == appliedVoice) media = id;
+      appliedVoice = id;
+    });
     await save();
   }
 
@@ -151,13 +186,24 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
     final data = Map<String, dynamic>.from(submission['data']);
     final queued = await api.queued(key);
     if (!mounted || !current) return;
-    if (order == null && queued != null) {
-      await api.synchronize();
+    if (order == null && queued != null && queued['state'] != 'superseded') {
+      await api.synchronize(retryFailed: queued['state'] == 'failed');
+      if (!mounted || !current) return;
       final synced = await api.draft('order');
       if (!mounted || !current) return;
+      if (synced['key'] != key) throw const ApiIssue('session_changed', 409);
       order = synced['order'];
       version = synced['version'] ?? version;
-      if (order == null) throw const ApiIssue('connection_unavailable', 0);
+      if (order == null) {
+        // Legacy draft uploads are immutable. Only a definite validation
+        // rejection permits replacing one with the reviewed submission.
+        final attempt = await api.queued(key);
+        if (!mounted || !current) return;
+        if (attempt == null || !await api.abandonRejectedDraft(key, attempt)) {
+          throw ApiIssue(attempt?['reason'] ?? 'connection_unavailable', 0);
+        }
+        if (!mounted || !current) return;
+      }
     }
     late Json result;
     try {
@@ -212,9 +258,19 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
     if (mounted && current) context.go('/orders/${result['id']}');
   }
 
+  void validateDraft() {
+    if (title.text.trim().isEmpty) throw const ApiIssue('title_required', 422);
+    if (title.text.trim().runes.length > 600) {
+      throw const ApiIssue('invalidValue', 422);
+    }
+    if (source.text.runes.length > 12000) {
+      throw const ApiIssue('intakeSourceLimit', 422);
+    }
+  }
+
   Future<void> fields() async {
     final c = context;
-    if (title.text.trim().isEmpty) throw const ApiIssue('title_required', 422);
+    validateDraft();
     final f = await edit(c, 'reviewFields', [
       for (final field in {
         'buyer_name': 'buyerName',
@@ -225,15 +281,23 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
           field.key,
           field.value,
           kind: field.key == 'buyer_email' ? 'buyerContact' : 'text',
+          maxLength: field.key == 'buyer_email' ? 254 : 600,
           initial: extracted[field.key]?.toString() ?? '',
         ),
       Input(
         'quantity',
         'quantity',
         kind: 'int',
+        min: 1,
+        max: 10000000,
         initial: extracted['quantity']?.toString() ?? '',
       ),
-      Input('unit', 'unit', initial: extracted['unit']?.toString() ?? ''),
+      Input(
+        'unit',
+        'unit',
+        initial: extracted['unit']?.toString() ?? '',
+        maxLength: 600,
+      ),
       for (final field in {
         'unit_price_paise': 'unitPrice',
         'advance_paise': 'offeredAdvance',
@@ -242,6 +306,8 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
           field.key,
           field.value,
           kind: 'money',
+          min: field.key == 'advance_paise' ? 0 : 1,
+          max: 1000000000000,
           required: field.key != 'advance_paise',
           initial: extracted[field.key] == null
               ? ''
@@ -263,6 +329,7 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
         Input(
           field.key,
           field.value,
+          maxLength: 600,
           initial: extracted[field.key]?.toString() ?? '',
         ),
       Input(
@@ -275,7 +342,8 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
       ),
     ]);
     if (f == null || !c.mounted) return;
-    extracted = {...extracted, ...f};
+    extracted = f;
+    previewBase = null;
     await save();
     if (!c.mounted) return;
     final summary =
@@ -339,19 +407,17 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
             Text(tr(c, 'intakeHint')),
             TextField(
               controller: title,
+              maxLength: 600,
               onChanged: (_) => save(),
               decoration: InputDecoration(labelText: tr(c, 'orderTitle')),
             ),
-            VoiceCapture('order', (text, id) {
-              setState(() {
-                source.text = text;
-                media = id;
-              });
-              save();
-            }),
+            VoiceCapture('order', appendVoice),
             TextField(
               controller: source,
-              onChanged: (_) => save(),
+              onChanged: (_) {
+                if (previewBase != null) setState(clearPreview);
+                save();
+              },
               minLines: 3,
               maxLines: 6,
               decoration: InputDecoration(labelText: tr(c, 'message')),
@@ -369,23 +435,28 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
                 busy
                     ? null
                     : () => act(() async {
-                        if (title.text.trim().isEmpty) {
-                          throw const ApiIssue('title_required', 422);
-                        }
+                        validateDraft();
                         final stored = await api.draft('order');
+                        if (!c.mounted || !current) return;
                         if (stored['key'] == key && stored['order'] != null) {
                           order = stored['order'];
                           version = stored['version'];
                           return;
                         }
                         await save();
+                        if (!c.mounted || !current) return;
                         await api.enqueueDraft(key, {
                           'title': title.text,
                           'source': source.text,
                           'media_id': media,
                         });
+                        if (!c.mounted || !current) return;
                         await api.synchronize();
+                        if (!c.mounted || !current) return;
                         final saved = await api.draft('order');
+                        if (!c.mounted || !current || saved['key'] != key) {
+                          return;
+                        }
                         order = saved['order'];
                         version = saved['version'] ?? version;
                         if (c.mounted) c.push('/sync');

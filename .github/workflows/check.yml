@@ -34,7 +34,7 @@ jobs:
       - name: Exercise field workflows with the migrated PostgreSQL runtime login
         env:
           KOOTTU_FIELD_TEST_DATABASE_URL: postgresql+psycopg://koottu_runtime:ci_disposable@localhost:5432/koottu_test
-        run: python -m pytest -q services/api/tests/test_field_release.py
+        run: python -m pytest -q services/api/tests/test_field_release.py services/api/tests/test_join_requests.py
   clients:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: apps/koottu_flutter } }
@@ -51,7 +51,7 @@ jobs:
       - run: flutter test
       - run: dart run tool/check_offline_storage.dart
       - run: flutter build web --release --no-web-resources-cdn
-      - run: node --test test/offline_shell_test.cjs
+      - run: node --test test/offline_shell_test.cjs test/qa_alert_windows_test.cjs
       - run: flutter build apk --debug
 
   deploy_staging:

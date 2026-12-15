@@ -17,6 +17,22 @@ final sessionProvider = ChangeNotifierProvider<Session>((ref) => Session());
 const uuid = Uuid();
 const developerDemo = bool.fromEnvironment("KOOTTU_DEVELOPER_DEMO");
 
+// An upstream error page or malformed JSON envelope is a server failure.
+// Preserve its retry policy instead of misclassifying it as a disconnected phone.
+Json apiData(int status, Json response) {
+  if (status >= 400) {
+    final code = response['code'];
+    throw ApiIssue(
+      code is String && code.isNotEmpty ? code : 'request_failed',
+      status,
+    );
+  }
+  final data = response['data'];
+  if (data == null) return {};
+  if (data is! Json) throw const ApiIssue('request_failed', 502);
+  return data;
+}
+
 class Session extends ChangeNotifier {
   String? token;
   String? selectedGroup;
@@ -99,11 +115,11 @@ class Session extends ChangeNotifier {
     String code, {
     String? newPassword,
   }) async {
+    final initial = generation;
     if (!contact.contains('@')) {
       _requireSms();
       if (newPassword != null) throw const ApiIssue('phone_unavailable', 422);
       final phone = normalizeMobile(contact);
-      final initial = generation;
       final response = await _mobileRequest(() async {
         final result = await auth('POST', 'verify', {
           'phone': phone,
@@ -126,10 +142,14 @@ class Session extends ChangeNotifier {
       'token': code.trim(),
       'type': newPassword != null ? 'recovery' : 'email',
     });
+    _checkSession(initial);
     if (newPassword != null) {
-      await auth('PUT', 'user', {
-        'password': newPassword,
-      }, bearer: result['access_token']);
+      final access = result['access_token'];
+      if (access is! String || access.isEmpty) {
+        throw const ApiIssue('verification_required', 401);
+      }
+      await auth('PUT', 'user', {'password': newPassword}, bearer: access);
+      _checkSession(initial);
     }
     await useSession(result);
   }
@@ -208,7 +228,7 @@ class Session extends ChangeNotifier {
   Future<void> _showMobileLinked() async {
     me = {...me!, 'phone_linked': true};
     notifyListeners();
-    await io.writeLocal('identity', jsonEncode(me));
+    await syncStore.write('identity', jsonEncode(me));
   }
 
   Future<void> useSession(Json result) async {
@@ -293,8 +313,10 @@ class Session extends ChangeNotifier {
     startupError = null;
     try {
       language = await io.readLocal('language') ?? 'en';
-      selectedGroup = await io.readLocal('selectedGroup');
-      if (selectedGroup == '') selectedGroup = null;
+      // The identity and selected group must come from the same account and
+      // the same successful /me response, even after an interrupted switch.
+      selectedGroup = null;
+      me = null;
       token = await vault.read(key: 'koottu.session');
       demo = developerDemo && await io.readLocal('demo') == 'true';
       final config = await io.readLocal('authConfig');
@@ -304,10 +326,14 @@ class Session extends ChangeNotifier {
         authKey = saved['key'];
       }
       if (token != null) {
-        final cached = await io.readLocal('identity');
+        final cached = await syncStore.read('identity');
         if (cached != null) {
           final record = jsonDecode(cached);
-          if (sessionSubject(token!) == record['profile']?['id']) me = record;
+          final owner = sessionSubject(token!);
+          if (owner != null && owner == record['profile']?['id']) {
+            me = record;
+            selectedGroup = record['group']?['id'];
+          }
         }
         try {
           await identity();
@@ -339,45 +365,83 @@ class Session extends ChangeNotifier {
     }
   }
 
+  void _checkSession(int epoch) {
+    if (generation != epoch) throw const ApiIssue('session_changed', 409);
+  }
+
   Future<void> identity({bool renewSession = true}) async {
-    final linkedUser = me?['phone_linked'] == true ? person : null;
+    final group = selectedGroup;
     try {
-      me = await request('GET', '/me', renewSession: renewSession);
+      await _loadIdentity(group, renewSession: renewSession);
     } on ApiIssue catch (e) {
-      if (e.code == 'group_forbidden' && selectedGroup != null) {
-        selectedGroup = null;
-        await io.writeLocal('selectedGroup', '');
-        me = await request('GET', '/me', renewSession: renewSession);
-      } else {
+      if (e.code != 'group_forbidden' ||
+          group == null ||
+          selectedGroup != group) {
         rethrow;
       }
+      await clearGroup();
+    }
+  }
+
+  int _identityRequest = 0;
+
+  @protected
+  Future<Json> fetchIdentity(String? group, {required bool renewSession}) =>
+      _sendRequest('GET', '/me', group: group, renewSession: renewSession);
+
+  Future<void> _loadIdentity(String? group, {bool renewSession = true}) async {
+    final epoch = generation, attempt = ++_identityRequest;
+    // Send the candidate only on this request. Ordinary reads, writes and
+    // background sync continue in the current group until the switch commits.
+    final result = await fetchIdentity(group, renewSession: renewSession);
+    _checkSession(epoch);
+    final resolved = result['group']?['id'] as String?;
+    final subject = result['profile']?['id'];
+    if (attempt != _identityRequest ||
+        subject is! String ||
+        subject.isEmpty ||
+        (person.isNotEmpty && person != subject) ||
+        (group != null && resolved != group)) {
+      throw const ApiIssue('session_changed', 409);
+    }
+    if (!developerDemo && result['environment'] == 'demo') {
+      throw const ApiIssue('field_server_required', 503);
     }
     // The existing JWT predates a phone change until Auth rotates it. Retain
     // only this UI hint for the same identity. It grants no permissions.
-    if (linkedUser == person) me?['phone_linked'] = true;
-    language = me?['profile']?['locale'] ?? language;
-    if (!developerDemo && me?['environment'] == 'demo') {
-      throw const ApiIssue('field_server_required', 503);
+    final linked = me?['phone_linked'] == true && person == subject;
+    if (selectedGroup != resolved || role != result['role']) {
+      generation++;
+      offlineAt = null;
     }
-    demo = developerDemo && me?['environment'] == 'demo';
-    await io.writeLocal('identity', jsonEncode(me));
+    selectedGroup = resolved;
+    me = {...result, if (linked) 'phone_linked': true};
+    language = result['profile']?['locale'] ?? language;
+    demo = developerDemo && result['environment'] == 'demo';
+    final active = generation;
+    await syncStore.write('identity', jsonEncode(me));
+    _checkSession(active);
     notifyListeners();
   }
 
   Future<void> login(String email, String password) async {
+    final initial = generation;
     await configuration();
+    _checkSession(initial);
     if (developerDemo && demo) {
       final result = await request(
         'POST',
         '/auth/demo',
         body: {'email': email, 'password': password},
       );
+      _checkSession(initial);
       await useSession(result);
     } else {
       final result = await auth('POST', 'token?grant_type=password', {
         'email': email,
         'password': password,
       });
+      _checkSession(initial);
       await useSession(result);
     }
   }
@@ -391,18 +455,68 @@ class Session extends ChangeNotifier {
   }
 
   Future<void> clearGroup() async {
-    if (selectedGroup != null) generation++;
+    // A confirmed leave or revocation must clear the local scope even when
+    // the subsequent fetch of remaining memberships fails while offline.
+    final previous = selectedGroup;
+    final active = ++generation;
     selectedGroup = null;
-    await io.writeLocal('selectedGroup', '');
-    await identity();
+    offlineAt = null;
+    if (me != null) {
+      me = {
+        ...me!,
+        'group': null,
+        'role': 'buyer',
+        'granted_role': 'buyer',
+        'steps': [],
+        'memberships': [
+          for (final m in me?['memberships'] ?? [])
+            if (m['group_id'] != previous) m,
+        ],
+      };
+      await syncStore.write('identity', jsonEncode(me));
+      _checkSession(active);
+      notifyListeners();
+    }
+    await _loadIdentity(null);
   }
 
   List<String> get steps => List<String>.from(me?['steps'] ?? []);
-  Future<void> selectGroup(String id) async {
-    if (selectedGroup != id) generation++;
-    selectedGroup = id;
-    await identity();
-    await io.writeLocal('selectedGroup', id);
+  Future<void> selectGroup(String id) => _loadIdentity(id);
+
+  String invitationCode(String input) {
+    var code = input.trim();
+    if (code.contains('://')) {
+      final origin = Uri.parse(base).origin;
+      for (final prefix in ['$origin/join#/invite/', '$origin/#/invite/']) {
+        if (code.startsWith(prefix)) {
+          code = code.substring(prefix.length);
+          break;
+        }
+      }
+    }
+    if (!RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(code)) {
+      throw const ApiIssue('invite_invalid', 422);
+    }
+    return code;
+  }
+
+  Future<void> respondToInvite(String input, String decision) async {
+    final epoch = generation;
+    final code = invitationCode(input);
+    // Retrying a one-time invitation after a dropped acknowledgement must
+    // retrieve the original receipt, including after restarting the app.
+    final key = uuid.v5(
+      Namespace.url.value,
+      'koottu/invite/$person/$code/$decision',
+    );
+    final reply = await request(
+      'POST',
+      '/invites/respond',
+      body: {'token': code, 'decision': decision},
+      key: key,
+    );
+    _checkSession(epoch);
+    if (decision == 'accept') await selectGroup(reply['group_id']);
   }
 
   Future<void> setLanguage(String code) async {
@@ -543,12 +657,32 @@ class Session extends ChangeNotifier {
     Uint8List? bytes,
     String? mime,
     bool renewSession = true,
+  }) => _sendRequest(
+    method,
+    path,
+    group: selectedGroup ?? me?['group']?['id'],
+    body: body,
+    key: key,
+    bytes: bytes,
+    mime: mime,
+    renewSession: renewSession,
+  );
+
+  Future<Json> _sendRequest(
+    String method,
+    String path, {
+    required String? group,
+    Json? body,
+    String? key,
+    Uint8List? bytes,
+    String? mime,
+    bool renewSession = true,
   }) async {
     final epoch = generation, bearer = token;
     final headers = {
       'Content-Type': mime ?? 'application/json',
       if (token != null) 'Authorization': 'Bearer $token',
-      'X-Group-ID': ?selectedGroup,
+      'X-Group-ID': ?group,
       if (method != 'GET') 'Idempotency-Key': key ?? uuid.v4(),
     };
     try {
@@ -579,40 +713,47 @@ class Session extends ChangeNotifier {
           throw const ApiIssue('session_expired', 401);
         }
       }
-      if (res.$1 >= 400) {
-        throw ApiIssue(res.$2['code'] ?? 'request_failed', res.$1);
-      }
-      return Map<String, dynamic>.from(res.$2['data'] ?? {});
+      return apiData(res.$1, res.$2);
     } on ApiIssue {
       rethrow;
     } catch (_) {
+      _checkSession(epoch);
       throw const ApiIssue('connection_unavailable', 0);
     }
   }
 
   Future<Json> read(String path) async {
+    final epoch = generation;
     // Sharing consent, evidence and revocation state must be checked live.
     if (path == '/capability-links' || path.endsWith('/experience')) {
       final data = await request('GET', path);
+      _checkSession(epoch);
       offlineAt = null;
       return data;
     }
     final key = 'cache:$person:${me?['group']?['id']}:$path';
     try {
       final data = await request('GET', path);
+      _checkSession(epoch);
       if (person.isNotEmpty &&
           !path.startsWith('/review') &&
           !path.startsWith('/assist')) {
-        await io.writeLocal(
+        await syncStore.write(
           key,
-          jsonEncode({'at': DateTime.now().toIso8601String(), 'data': data}),
+          jsonEncode({
+            'at': DateTime.now().toIso8601String(),
+            'data': {...data}..remove('join_requests'),
+          }),
         );
       }
+      _checkSession(epoch);
       offlineAt = null;
       return data;
     } on ApiIssue catch (e) {
       if (e.status != 0 || token == null) rethrow;
-      final saved = await io.readLocal(key);
+      _checkSession(epoch);
+      final saved = await syncStore.read(key);
+      _checkSession(epoch);
       if (saved == null) rethrow;
       final cached = jsonDecode(saved);
       offlineAt = cached['at'];
@@ -622,19 +763,32 @@ class Session extends ChangeNotifier {
 
   String get _scope => '$person:${me?['group']?['id'] ?? ''}';
   Future<void> saveDraft(String name, Json data) =>
-      io.writeLocal('draft:$_scope:$name', jsonEncode(data));
-  Future<Json> draft(String name) async => Map<String, dynamic>.from(
-    jsonDecode(await io.readLocal('draft:$_scope:$name') ?? '{}'),
-  );
+      syncStore.write('draft:$_scope:$name', jsonEncode(data));
+  Future<Json> draft(String name) async {
+    final epoch = generation;
+    final value = await syncStore.read('draft:$_scope:$name');
+    _checkSession(epoch);
+    return Map<String, dynamic>.from(jsonDecode(value ?? '{}'));
+  }
+
   Future<void> clearDraft(String name) => saveDraft(name, {});
 
   String get _queuePrefix => 'progress:$_scope:';
-  Future<List<Json>> queue() async => [
-    for (final raw in await io.recordsWithPrefix(_queuePrefix))
-      Map<String, dynamic>.from(jsonDecode(raw)),
-  ];
+  @protected
+  io.LocalRecords get syncStore => io.localRecords;
+
+  Future<List<Json>> queue() async {
+    final scope = _queuePrefix, epoch = generation;
+    final rows = await syncStore.valuesFor(scope);
+    if (epoch != generation || scope != _queuePrefix) return [];
+    return [
+      for (final raw in rows)
+        decodeQueueItem(raw) ?? {'state': 'failed', 'reason': 'request_failed'},
+    ];
+  }
+
   Future<void> enqueueProgress(String batch, Json progress) =>
-      io.insertLocalOnce(
+      syncStore.insertOnce(
         '$_queuePrefix${progress['event_id']}',
         jsonEncode({
           'id': progress['event_id'],
@@ -644,11 +798,11 @@ class Session extends ChangeNotifier {
         }),
       );
 
-  Future<void> enqueueDraft(String key, Json body) => io.insertLocalOnce(
+  Future<void> enqueueDraft(String key, Json body) => syncStore.insertOnce(
     '$_queuePrefix$key',
     jsonEncode({'id': key, 'kind': 'draft', 'state': 'queued', 'body': body}),
   );
-  Future<void> enqueueVoice(String name, String key) => io.insertLocalOnce(
+  Future<void> enqueueVoice(String name, String key) => syncStore.insertOnce(
     '$_queuePrefix$key',
     jsonEncode({
       'id': key,
@@ -660,24 +814,87 @@ class Session extends ChangeNotifier {
     }),
   );
   Future<Json?> queued(String key) async {
-    final raw = await io.readLocal('$_queuePrefix$key');
-    return raw == null ? null : Map<String, dynamic>.from(jsonDecode(raw));
+    final scope = _queuePrefix, epoch = generation;
+    final raw = await syncStore.read('$scope$key');
+    if (epoch != generation || scope != _queuePrefix) {
+      throw const ApiIssue('session_changed', 409);
+    }
+    if (raw == null) return null;
+    final item = decodeQueueItem(raw);
+    if (item == null) throw const ApiIssue('request_failed', 422);
+    return item;
   }
 
-  Future<void>? _syncing;
-  Future<void> synchronize({bool retryFailed = false}) =>
-      _syncing ??= _drain(retryFailed).whenComplete(() => _syncing = null);
+  /// An explicitly rejected draft is safe to replace on review. An uncertain
+  /// upload must retain its idempotency key until we receive its receipt.
+  Future<bool> abandonRejectedDraft(String key, Json queuedItem) async {
+    if (queuedItem['id'] != key ||
+        queuedItem['kind'] != 'draft' ||
+        queuedItem['state'] != 'failed' ||
+        queuedItem['failure_status'] != 422) {
+      return false;
+    }
+    final prefix = _queuePrefix, epoch = generation;
+    final replacement = {...queuedItem, 'state': 'superseded'}
+      ..remove('failure_status')
+      ..remove('reason');
+    final changed = await syncStore.replace(
+      '$prefix$key',
+      jsonEncode(queuedItem),
+      jsonEncode(replacement),
+    );
+    if (prefix != _queuePrefix || epoch != generation) {
+      throw const ApiIssue('session_changed', 409);
+    }
+    if (changed == 1) notifyListeners();
+    return changed == 1;
+  }
+
+  bool _syncing = false;
+  Completer<void>? _pendingSync;
+  (int, String)? _pendingRetry;
+
+  Future<void> synchronize({bool retryFailed = false}) async {
+    // A pass reads a snapshot. A new recording or a "Sync now" tap during
+    // that pass needs the next snapshot, not just the current pass's result.
+    if (_syncing) {
+      if (retryFailed) _pendingRetry = (generation, _queuePrefix);
+      return (_pendingSync ??= Completer<void>()).future;
+    }
+    _syncing = true;
+    try {
+      await _drain(retryFailed);
+    } finally {
+      _syncing = false;
+      final pending = _pendingSync;
+      if (pending != null) {
+        final retry = _pendingRetry == (generation, _queuePrefix);
+        _pendingSync = null;
+        _pendingRetry = null;
+        pending.complete(synchronize(retryFailed: retry));
+      }
+    }
+  }
+
   Future<void> _drain(bool retryFailed) async {
-    if (person.isEmpty || me?['group'] == null) return;
-    final prefix = _queuePrefix;
-    for (final previous in await io.recordsWithPrefix(prefix)) {
-      if (prefix != _queuePrefix) return;
-      final item = Map<String, dynamic>.from(jsonDecode(previous));
-      if (!canSyncItem(
-        item,
-        DateTime.now().toUtc(),
-        retryFailed: retryFailed,
-      )) {
+    if (token == null || person.isEmpty || me?['group']?['id'] == null) return;
+    final prefix = _queuePrefix,
+        draftPrefix = 'draft:$_scope:',
+        epoch = generation;
+    bool active() => prefix == _queuePrefix && generation == epoch;
+    void checkActive() {
+      if (!active()) throw const ApiIssue('session_changed', 409);
+    }
+
+    for (final previous in await syncStore.valuesFor(prefix)) {
+      if (!active()) return;
+      final item = decodeQueueItem(previous);
+      if (item == null ||
+          !canSyncItem(
+            item,
+            DateTime.now().toUtc(),
+            retryFailed: retryFailed,
+          )) {
         continue;
       }
       final localKey = '$prefix${item['id']}';
@@ -690,19 +907,31 @@ class Session extends ChangeNotifier {
             .add(const Duration(minutes: 3))
             .toIso8601String(),
       });
-      if (await io.replaceLocal(localKey, previous, sending) != 1) continue;
+      if (await syncStore.replace(localKey, previous, sending) != 1) continue;
+      item.remove('failure_status');
+      item.remove('retry_at');
+      item.remove('attempt');
+      item.remove('lease_until');
       // A restart or a background retry can finish while the queue is open.
       // Publish only persisted changes for the active owner and group.
       Future<void> finish() async {
+        if (item['state'] == 'synced' || item['state'] == 'superseded') {
+          item.remove('reason');
+          item.remove('attempts');
+        }
         final result = jsonEncode(item);
-        final saved = await io.replaceLocal(localKey, sending, result);
-        if (saved == 1 && result != previous && prefix == _queuePrefix) {
+        final saved = await syncStore.replace(localKey, sending, result);
+          // An open queue can read the intermediate uploading lease during
+          // startup. Even if a second offline attempt restores identical bytes,
+          // that screen still needs to redraw the persisted queued state.
+          if (saved == 1 && active()) {
           notifyListeners();
         }
       }
 
       bool offline = false;
       try {
+        checkActive();
         if (item['kind'] == 'draft') {
           final saved = await request(
             'POST',
@@ -710,64 +939,108 @@ class Session extends ChangeNotifier {
             body: Map<String, dynamic>.from(item['body']),
             key: item['id'],
           );
-          if (prefix != _queuePrefix) return;
-          final draftState = await draft('order');
-          if (draftState['key'] == item['id'] && draftState['order'] == null) {
-            await saveDraft('order', {
-              ...draftState,
-              'order': saved['id'],
-              'version': saved['version'],
-            });
+          checkActive();
+          if (!_hasId(saved) ||
+              saved['version'] is! int ||
+              saved['version'] < 1) {
+            throw const ApiIssue('request_failed', 502);
+          }
+          final draftKey = '${draftPrefix}order';
+          final raw = await syncStore.read(draftKey);
+          checkActive();
+          if (raw != null) {
+            final current = _decodeDraft(raw);
+            if (current['key'] == item['id'] && current['order'] == null) {
+              final updated = jsonEncode({
+                ...current,
+                'order': saved['id'],
+                'version': saved['version'],
+              });
+              if (await syncStore.replace(draftKey, raw, updated) != 1) {
+                // A concurrent edit won the race. Replay the same receipt
+                // against the latest draft instead of overwriting that edit.
+                throw const ApiIssue('request_failed', 503);
+              }
+            }
           }
           item['order'] = saved['id'];
         } else if (item['kind'] == 'audio') {
-          final recording = await draft(item['draft']);
-          if (recording['key'] != item['id'] || recording['bytes'] == null) {
+          final draftKey = '$draftPrefix${item['draft']}';
+          final raw = await syncStore.read(draftKey);
+          checkActive();
+          final recording = raw == null ? null : _decodeDraft(raw);
+          if (raw == null ||
+              recording == null ||
+              recording['key'] != item['id']) {
             item['state'] = 'superseded';
             await finish();
             continue;
+          }
+          if (recording['bytes'] is! String) {
+            throw const FormatException('Invalid saved recording');
           }
           final file = await upload(
             base64Decode(recording['bytes']),
             'audio/wav',
             key: item['id'],
           );
-          if (prefix != _queuePrefix) return;
+          checkActive();
+          if (await syncStore.read(draftKey) != raw) {
+            item['state'] = 'superseded';
+            await finish();
+            continue;
+          }
+          checkActive();
           final result = await request(
             'POST',
             '/speech/transcribe',
             body: {'media_id': file['id'], 'language': item['language']},
             key: item['speech_key'],
           );
-          if (prefix != _queuePrefix) return;
-          final current = await draft(item['draft']);
-          if (current['key'] == item['id']) {
-            await saveDraft(item['draft'], {
-              ...current,
-              'media': file['id'],
-              'transcript': result['transcript'],
-            });
+          checkActive();
+          final transcript = result['transcript'];
+          if (transcript is! String || transcript.trim().isEmpty) {
+            throw const ApiIssue('speech_unavailable_use_text', 502);
+          }
+          final updated = jsonEncode({
+            ...recording,
+            'media': file['id'],
+            'transcript': transcript,
+          });
+          if (await syncStore.replace(draftKey, raw, updated) != 1) {
+            item['state'] = 'superseded';
+            await finish();
+            continue;
           }
         } else {
-          await request(
+          final receipt = await request(
             'POST',
             '/sync/events',
             body: {'batch_id': item['batch_id'], 'progress': item['progress']},
             key: item['id'],
           );
+          if (!_hasId(receipt) ||
+              !const {
+                'accepted_for_review',
+                'duplicate',
+              }.contains(receipt['status'])) {
+            throw const ApiIssue('request_failed', 502);
+          }
         }
+        checkActive();
         item['state'] = 'synced';
-        item.remove('reason');
-        item.remove('retry_at');
-        item.remove('attempts');
+      } on FormatException {
+        // A damaged draft must not block other work behind it.
+        item['state'] = 'failed';
+        item['reason'] = 'request_failed';
       } on ApiIssue catch (e) {
-        if (prefix != _queuePrefix) {
+        if (!active()) {
           // The original owner can retry using the existing idempotency key.
-          await io.replaceLocal(localKey, sending, previous);
+          await syncStore.replace(localKey, sending, previous);
           return;
         }
         offline = e.status == 0;
-        final transient = e.status == 429 || e.status >= 500;
+        final transient = e.status == 408 || e.status == 429 || e.status >= 500;
         final previousAttempts = retryFailed && item['state'] == 'failed'
             ? 0
             : item['attempts'] as int? ?? 0;
@@ -785,30 +1058,47 @@ class Session extends ChangeNotifier {
               .toIso8601String();
         } else {
           item['state'] = 'failed';
+          item['failure_status'] = e.status;
         }
         item['reason'] = e.code;
       }
-      if (prefix != _queuePrefix) return;
       await finish();
       if (offline) break;
     }
   }
 
+  Json _decodeDraft(String raw) {
+    final draft = jsonDecode(raw);
+    if (draft is! Json) throw const FormatException('Invalid saved draft');
+    return draft;
+  }
+
+  bool _hasId(Json result) => result['id'] is String && result['id'].isNotEmpty;
+
   Future<Json> upload(Uint8List bytes, String mime, {String? key}) async {
-    final scope = _scope;
+    final scope = _scope, epoch = generation;
     final file = await request(
       'POST',
       '/media/upload-intent',
       body: {'mime': mime, 'size': bytes.length},
       key: key,
     );
-    if (scope != _scope) throw const ApiIssue('session_changed', 409);
-    await request(
+    if (scope != _scope || epoch != generation) {
+      throw const ApiIssue('session_changed', 409);
+    }
+    if (!_hasId(file)) throw const ApiIssue('request_failed', 502);
+    final receipt = await request(
       'PUT',
       '/media/${file['id']}/content',
       bytes: bytes,
       mime: mime,
     );
+    if (scope != _scope || epoch != generation) {
+      throw const ApiIssue('session_changed', 409);
+    }
+    if (receipt['id'] != file['id'] || receipt['status'] != 'uploaded') {
+      throw const ApiIssue('request_failed', 502);
+    }
     return file;
   }
 }

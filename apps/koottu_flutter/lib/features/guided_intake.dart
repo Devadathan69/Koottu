@@ -123,8 +123,10 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
     if (business == draft.business) return;
     final stale = draft.staleDetails(business);
     if (!await reviewStale(stale) || !active) return;
+    final previous = question;
     setState(() {
       draft.changeBusiness(business, stale);
+      changeComposer(previous);
       draft.composerChoice = null;
       selected = business;
       notice = null;
@@ -169,6 +171,22 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
     draft.answers[field.key] = value;
     draft.skipped.remove(field.key);
     draft.ambiguities.remove(field.key);
+  }
+
+  // An unfinished answer stays with its question, even when the user opens
+  // review, edits a different field, or resumes the edit after a restart.
+  void changeComposer(IntakeQuestion? previous) {
+    final next = question?.field;
+    if (previous?.field == next) return;
+    if (previous != null && reply.text.isNotEmpty) {
+      draft.unfinished[previous.field.key] = {
+        'text': reply.text,
+        'choice': draft.composerChoice,
+      };
+    }
+    final saved = draft.unfinished.remove(next?.key) as Map?;
+    reply.text = saved?['text'] as String? ?? '';
+    draft.composerChoice = saved?['choice'];
   }
 
   Future<void> send({Object? shortcut}) async {
@@ -314,6 +332,7 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
         reply.clear();
         draft.composerChoice = null;
         draft.editing = null;
+        changeComposer(q);
       }
       if (!recognized.containsKey(q.field.key)) {
         draft.ambiguities.putIfAbsent(
@@ -336,6 +355,7 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
       draft.editing = null;
       reply.clear();
       draft.composerChoice = null;
+      changeComposer(q);
       notice = null;
     });
     await save();
@@ -349,6 +369,7 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
         ? draft.staleDetails(draft.business!, productChanged: true)
         : <AnswerField>{};
     if (!await reviewStale(stale) || !active) return;
+    final previous = question;
     setState(() {
       draft.corrections.removeAt(0);
       if (accept) {
@@ -362,6 +383,7 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
         }
         draft.turns.add({'readback': changes});
       }
+      changeComposer(previous);
     });
     await save();
     scrollToQuestion();
@@ -406,11 +428,11 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
       ),
     );
     if (def == null || !active) return;
+    final previous = question;
     setState(() {
       draft.editing = def.field.key;
-      draft.composerChoice = null;
+      changeComposer(previous);
       draft.reviewing = false;
-      // Keep the composer intact if it contains an unfinished answer.
       notice = null;
     });
     await save();
@@ -860,47 +882,64 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
   );
 
   Widget chat() {
-    final q = question;
     return PageFrame(
       'newOrder',
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            child: summary(
-              compact: MediaQuery.viewInsetsOf(context).bottom > 0,
+      LayoutBuilder(builder: (_, bounds) => chatContent(bounds.maxHeight)),
+      scroll: false,
+    );
+  }
+
+  Widget chatContent(double height) {
+    final q = question;
+    final compact = MediaQuery.viewInsetsOf(context).bottom > 0;
+    // Keep the transcript and actions reachable with long corrections, large
+    // text or a keyboard taking up most of a small display.
+    Widget bounded(double fraction, Widget content) => ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: height * fraction),
+      child: SingleChildScrollView(primary: false, child: content),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (height >= 300 || !compact)
+          bounded(
+            .35,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: summary(compact: compact),
             ),
           ),
-          Expanded(
-            child: ListView(
-              key: const ValueKey('guided-transcript'),
-              controller: transcript,
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-              children: [
-                for (final turn in draft.turns) ...[
-                  if (turn['prompt'] case final String key) bubble(text(key)),
-                  if (turn['reply'] case final String answer)
-                    bubble(answer, user: true),
-                  if (turn['skipped'] == true)
-                    bubble(text('intakeSkip'), user: true),
-                  if (turn['readback'] case final List values) readback(values),
-                ],
-                if (q != null && draft.corrections.isEmpty) ...[
-                  bubble(text(q.message(draft.business!))),
-                  if (draft.editing != null && draft.answered(q))
-                    bubble(
-                      '${text("intakeCurrentAnswer")} · ${display(q.field, draft.answers[q.field.key])}',
-                    ),
-                  if (draft.ambiguities.containsKey(q.field.key))
-                    bubble(clarification(q)),
-                ],
-                if (notice != null) bubble(text(notice!)),
-                if (error != null || saveError != null)
-                  Notice(error ?? saveError!, error: true),
+        Expanded(
+          child: ListView(
+            key: const ValueKey('guided-transcript'),
+            controller: transcript,
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+            children: [
+              for (final turn in draft.turns) ...[
+                if (turn['prompt'] case final String key) bubble(text(key)),
+                if (turn['reply'] case final String answer)
+                  bubble(answer, user: true),
+                if (turn['skipped'] == true)
+                  bubble(text('intakeSkip'), user: true),
+                if (turn['readback'] case final List values) readback(values),
               ],
-            ),
+              if (q != null && draft.corrections.isEmpty) ...[
+                bubble(text(q.message(draft.business!))),
+                if (draft.editing != null && draft.answered(q))
+                  bubble(
+                    '${text("intakeCurrentAnswer")} · ${display(q.field, draft.answers[q.field.key])}',
+                  ),
+                if (draft.ambiguities.containsKey(q.field.key))
+                  bubble(clarification(q)),
+              ],
+              if (notice != null) bubble(text(notice!)),
+              if (error != null || saveError != null)
+                Notice(error ?? saveError!, error: true),
+            ],
           ),
+        ),
+        bounded(
+          height < 300 && compact ? .72 : .52,
           Padding(
             padding: const EdgeInsets.fromLTRB(10, 1, 10, 7),
             child: StackList([
@@ -939,9 +978,8 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
               ),
             ], gap: 3),
           ),
-        ],
-      ),
-      scroll: false,
+        ),
+      ],
     );
   }
 

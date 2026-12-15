@@ -113,6 +113,9 @@ def signed(config, row):
             timeout=10,
         )
         r.raise_for_status()
-        return {"url": base + r.json()["signedURL"], "expires_in": 60}
-    except (httpx.HTTPError, KeyError):
+        path = r.json()["signedURL"]
+        if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+            raise ValueError("Missing storage path")
+        return {"url": base + path, "expires_in": 60}
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
         fail(503, "private_storage_unavailable")

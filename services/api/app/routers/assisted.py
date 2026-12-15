@@ -8,11 +8,10 @@ from .production import ledger
 
 @post("/assist/sessions", s.Assisted, "operator")
 def request_session(c, b):
-    c.local(
-        d.memberships,
-        c.row_by(d.memberships, group_id=c.group, user_id=b.participant_id, status="active")["id"],
+    participant = c.row_by(
+        d.memberships, group_id=c.group, user_id=b.participant_id, status="active"
     )
-    if b.participant_id == c.user:
+    if b.participant_id == c.user or participant["role"] == "operator":
         fail(422, "separate_participant_required")
     sid = d.insert(
         c.db,
@@ -62,6 +61,8 @@ def consent(c, b):
         fail(403, "participant_consent_required")
     if d.aware(st["expires_at"]) <= d.now():
         fail(410, "session_expired")
+    if st["status"] not in ("active", "pending"):
+        fail(409, "assistance_inactive")
     status = {"allow": "active", "end": "ended", "decline": "declined"}[b.decision]
     d.update(c.db, d.assisted, st["id"], status=status)
     c.emit(

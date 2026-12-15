@@ -1,13 +1,17 @@
+from collections import defaultdict
+
 import sqlalchemy as sa
 
 from .. import db as d, schemas as s
-from ..adapters import language
+from ..adapters import language, storage
 from ..context import get, post, register
 from ..domain import experience, guided_intake
-from ..domain.availability import confirmed_slots
+from ..domain.availability import stage_schedule
 from ..domain.engines import quote, feasibility
 from ..security import fail
-from ..domain.batches import lots, choose
+from ..domain.batches import (
+    change_pending, check_amount, choose, lots, require_sample, require_stable_terms, sample_issue,
+)
 from ..domain.process import production_steps, limiting_stage
 from .identity import group_process
 
@@ -19,7 +23,11 @@ def latest(c, tab, order):
     return max(records, key=lambda r: r.get("created_at") or r["id"])
 
 
-def current_policy(c):
+def work_policy(c, o):
+    # A new team policy must not change how pay is calculated for an outstanding offer.
+    for offer in d.rows(c.db, d.assignments, order_id=o["id"], revision=o["revision"]):
+        if offer["status"] in ("proposed", "accepted"):
+            return c.local(d.policies, offer["policy_id"])
     policies = d.rows(c.db, d.policies, group_id=c.group)
     if not policies:
         fail(409, "compensation_policy_required")
@@ -28,7 +36,7 @@ def current_policy(c):
 
 def create_draft(c, b, intake=None):
     if b.media_id:
-        c.local(d.media, b.media_id, owner_id=c.user)
+        storage.read(c.settings, c.local(d.media, b.media_id, owner_id=c.user))
     oid = d.insert(
         c.db,
         d.orders,
@@ -66,37 +74,71 @@ def preview_intake(c, b):
 
 @get("/orders", "leader")
 def list_orders(c):
-    limit = (
-        min(100, max(1, int(c.req.query_params.get("limit", "50"))))
-        if c.req.query_params.get("limit", "50").isdigit()
-        else 50
+    raw_limit = c.req.query_params.get("limit", "50")
+    # isdigit() also matches characters such as superscripts which int() rejects.
+    limit = min(100, max(1, int(raw_limit))) if len(raw_limit) <= 32 and raw_limit.isdecimal() else 50
+    o = d.orders.c
+    active = o.status.not_in(("closed", "cancelled"))
+    active_count = c.db.scalar(
+        sa.select(sa.func.count()).select_from(d.orders).where(o.group_id == c.group, active)
     )
-    q = sa.select(d.orders).where(d.orders.c.group_id == c.group)
+    q = sa.select(o.id, o.title, o.version, o.status, o.revision).where(o.group_id == c.group)
+    active_view = c.req.query_params.get("view") == "active"
+    if active_view:
+        q = q.where(active)
+    # Keep the cursor opaque to clients. A new order inserted between page
+    # requests must not shift the boundary or duplicate a previously seen row.
+    sort = [o.created_at, o.id]
+    if active_view:
+        sort.insert(0, sa.case((o.status == "in_production", 1), else_=0))
     if cursor := c.req.query_params.get("cursor"):
-        q = q.where(d.orders.c.id > cursor)
-    records = [dict(r) for r in c.db.execute(q.order_by(d.orders.c.id).limit(limit + 1)).mappings()]
+        row = c.local(d.orders, cursor)
+        marker = [row["created_at"], row["id"]]
+        if active_view:
+            marker.insert(0, int(row["status"] == "in_production"))
+        q = q.where(sa.tuple_(*sort) < sa.tuple_(*marker))
+    records = c.db.execute(q.order_by(*(col.desc() for col in sort)).limit(limit + 1)).mappings().all()
+    ids = [row["id"] for row in records[:limit]]
+    # Load the page in two queries instead of three queries per order.
+    specs = {
+        (s["order_id"], s["revision"]): s["fields"]
+        for s in c.db.execute(
+            sa.select(d.specs.c.order_id, d.specs.c.revision, d.specs.c.fields).where(
+                d.specs.c.group_id == c.group, d.specs.c.order_id.in_(ids)
+            )
+        ).mappings()
+    }
+    batches = defaultdict(list)
+    for batch in c.db.execute(
+        sa.select(d.batches).where(d.batches.c.group_id == c.group, d.batches.c.order_id.in_(ids))
+    ).mappings():
+        batches[batch["order_id"]].append(batch)
     items = []
     for obj in records[:limit]:
-        batch = latest(c, d.batches, obj)
-        spec = d.one(c.db, d.specs, order_id=obj["id"], revision=obj["revision"])
+        lots_for_order = batches[obj["id"]]
+        batch_id = max(
+            (b["id"] for b in lots_for_order if b["revision"] == obj["revision"]), default=None
+        )
+        fields = specs.get((obj["id"], obj["revision"]), {})
         completed = sum(
             v["counts"]
             .get("accepted", {})
-            .get(production_steps(spec["fields"])[-1] if spec else "deliver", 0)
-            for v in d.rows(c.db, d.batches, order_id=obj["id"])
+            .get(production_steps(specs.get((obj["id"], v["revision"]), fields))[-1], 0)
+            for v in lots_for_order
         )
         items.append(
             {
                 **{k: obj[k] for k in ("id", "title", "version", "status", "revision")},
-                "quantity": spec["fields"]["quantity"] if spec else None,
+                "quantity": fields.get("quantity"),
                 "completed": completed,
-                "unit": spec["fields"]["unit"] if spec else None,
-                "due": spec["fields"]["due"] if spec else None,
-                "batch_id": batch["id"] if batch else None,
+                "unit": fields.get("unit"),
+                "due": fields.get("due"),
+                "batch_id": batch_id,
             }
         )
     return {
         "items": items,
+        "active_count": active_count,
         "next_cursor": items[-1]["id"] if len(records) > limit else None,
     }
 
@@ -113,6 +155,7 @@ def order_detail(c):
     }
     result["batches"] = lots(c, o) if o["revision"] else []
     if o["revision"]:
+        result["sample_issue"] = sample_issue(c, o)
         stage_data = stage_capacity(c, o)
         result["experience"] = stage_experience(c, stage_data)
         # Show current feasibility before production without mutating the saved plan.
@@ -129,6 +172,20 @@ def order_detail(c):
         ("approvals", d.approvals),
     ):
         result[key] = d.rows(c.db, t, order_id=o["id"])
+    # Pair review controls with the actual worker. Never include contact details.
+    people = {
+        row["member_id"]
+        for name in ("assignments", "payments", "corrections")
+        for row in result[name]
+        if row["member_id"]
+    }
+    for settlement in result["settlements"]:
+        people.update(settlement["snapshot"].get("members", {}))
+    result["member_names"] = dict(c.db.execute(
+        sa.select(d.profiles.c.id, d.profiles.c.name)
+        .join(d.memberships, d.memberships.c.user_id == d.profiles.c.id)
+        .where(d.memberships.c.group_id == c.group, d.profiles.c.id.in_(people))
+    ).all()) if people else {}
     result["review_links"] = [
         {k: v[k] for k in ("id", "subject", "revision", "expires_at", "revoked")}
         for v in d.rows(c.db, d.tokens, order_id=o["id"])
@@ -236,7 +293,7 @@ def cost(c, b):
     if o["status"] not in ("proposed", "quoted", "paused"):
         fail(409, "quote_locked")
     f = c.spec(o)["fields"]
-    p = current_policy(c)
+    p = work_policy(c, o)
     for line in b.lines:
         if bool(line.measurement) != bool(line.sample_id):
             fail(422, "sample_measurement_required")
@@ -281,8 +338,7 @@ def cost(c, b):
         d.update(c.db, d.quotes, old["id"], status="superseded")
     elif b.replaces:
         fail(409, "stale_review_link")
-    if result["revenue_paise"] > 2**63 - 1:
-        fail(422, "amount_out_of_range")
+    check_amount(result["revenue_paise"])
     qid = d.insert(
         c.db,
         d.quotes,
@@ -306,34 +362,22 @@ def cost(c, b):
 
 def stage_capacity(c, o):
     fields = c.spec(o)["fields"]
-    due = fields["due"]
     stage = limiting_stage(fields)
-    caps = {}
-    committed = {}
-    for slot in confirmed_slots(c.db, c.group, through=due):
-        if stage in slot["skills"]:
-            caps[slot["member_id"]] = caps.get(slot["member_id"], 0) + slot["capacity"]
-    for a in d.rows(c.db, d.assignments, group_id=c.group, operation=stage, status="accepted"):
-        if a["order_id"] != o["id"] and a["due"] <= due:
-            other = c.local(d.orders, a["order_id"])
-            if other["status"] != "closed" and a["revision"] == other["revision"]:
-                finished = sum(
-                    p["accepted"] for p in d.rows(c.db, d.progress, assignment_id=a["id"])
-                )
-                uid = a["member_id"]
-                committed[uid] = committed.get(uid, 0) + max(0, a["quantity"] - finished)
-    return stage, caps, committed
+    return stage, *stage_schedule(c.db, c.group, o["id"], stage, fields["due"])
 
 
-def capacity(c, o, stage_data=None):
-    _, caps, committed = stage_data or stage_capacity(c, o)
+def capacity(quantity, stage_data):
+    _, caps, committed, uncovered = stage_data
+    if not quantity:
+        return 0
     if not caps:
         return None
-    return sum(max(0, v - committed.get(uid, 0)) for uid, v in caps.items())
+    available = sum(max(0, v - committed.get(uid, 0)) for uid, v in caps.items())
+    return min(available, max(0, quantity - uncovered)) if uncovered else available
 
 
 def stage_experience(c, stage_data):
-    stage, caps, committed = stage_data
+    stage, caps, committed, _ = stage_data
     orders = {}
     for row in experience.current(c.db, c.group):
         if row["active"] and row["skill"] == stage:
@@ -363,17 +407,18 @@ def plan_result(c, o, inputs, stage_data=None):
             status="confirmed",
         )
     )
+    stage_data = stage_data or stage_capacity(c, o)
+    quantity = sum(
+        row["quantity"] - row["counts"].get("accepted", {}).get(stage_data[0], 0)
+        for row in lots(c, o)
+    )
     return feasibility(
-        sum(
-            row["quantity"]
-            - row["counts"].get("accepted", {}).get(limiting_stage(c.spec(o)["fields"]), 0)
-            for row in lots(c, o)
-        ),
+        quantity,
         inputs.get("opening_cash_paise"),
         receipts,
         inputs.get("promised_advance_paise"),
         inputs.get("material_due_paise"),
-        capacity(c, o, stage_data),
+        capacity(quantity, stage_data),
         inputs.get("material_ready"),
         inputs.get("equipment_ready"),
         inputs.get("deadline_checked"),
@@ -404,15 +449,15 @@ def split_batch(c, b):
     order = c.order(b.expected_version)
     if order["status"] not in ("proposed", "quoted", "agreed", "in_production"):
         fail(409, "order_not_allocatable")
-    if any(
-        ch["status"]
-        in ("investigating", "awaiting_approval", "approved", "declined_pending_review")
-        for ch in d.rows(c.db, d.changes, order_id=order["id"])
-    ):
-        fail(409, "change_requires_work_review")
+    require_stable_terms(c, order)
     current = lots(c, order)
     lot = choose(current, b.batch_id)
-    if b.quantity >= lot["quantity"] or b.name == b.remaining_name:
+    names = {b.name.casefold(), b.remaining_name.casefold()}
+    other_names = {
+        (row["counts"].get("name") or row["id"][:8]).casefold()
+        for row in current if row["id"] != lot["id"]
+    }
+    if b.quantity >= lot["quantity"] or len(names) != 2 or names & other_names:
         fail(422, "review_batch_quantities")
     if any(lot["counts"].get(k) for k in ("reported", "carried", "accepted")) or any(
         a["batch_id"] in (None, lot["id"])
@@ -447,12 +492,9 @@ def split_batch(c, b):
 @post("/orders/{oid}/assignments", s.Assign, "leader")
 def assign(c, b):
     o = c.order(b.expected_version)
-    if not o["revision"] or o["status"] in (
-        "closed",
-        "settlement_pending",
-        "delivered",
-    ):
+    if o["status"] not in ("proposed", "quoted", "agreed", "in_production"):
         fail(409, "order_not_allocatable")
+    require_stable_terms(c, o)
     c.member(b.member_id)
     if b.operation not in production_steps(c.spec(o)["fields"]):
         fail(422, "unknown_stage")
@@ -474,9 +516,11 @@ def assign(c, b):
     if b.due.isoformat() > batch["counts"].get("terms", {}).get("due", c.spec(o)["fields"]["due"]):
         fail(422, "after_deadline")
     quote = latest(c, d.quotes, o)
-    p = c.local(d.policies, quote["snapshot"]["policy_id"]) if quote else current_policy(c)
+    p = c.local(d.policies, quote["snapshot"]["policy_id"]) if quote else work_policy(c, o)
     if p["rule"]["kind"] == "surplus" and b.rate_paise:
         fail(422, "labour_policy_overlap")
+    if p["rule"]["kind"] == "piece":
+        check_amount(b.quantity * b.rate_paise)
     aid = d.insert(
         c.db,
         d.assignments,
@@ -502,6 +546,10 @@ def respond(c, b):
     o = c.order(oid=a["order_id"])
     if a["status"] != "proposed" or b.revision != a["revision"] or o["revision"] != b.revision:
         fail(409, "stale_offer")
+    if b.decision == "accept":
+        if o["status"] not in ("proposed", "quoted", "agreed", "in_production"):
+            fail(409, "order_not_allocatable")
+        require_stable_terms(c, o)
     status = {"accept": "accepted", "decline": "declined", "counter": "countered"}[b.decision]
     d.update(c.db, d.assignments, a["id"], status=status, counter=b.counter)
     c.emit(
@@ -517,8 +565,14 @@ def respond(c, b):
 @get("/me/work", "member")
 def my_work(c):
     items = []
+    holds = {}
     for a in d.rows(c.db, d.assignments, group_id=c.group, member_id=c.user):
         o = c.order(oid=a["order_id"])
+        if o["id"] not in holds:
+            holds[o["id"]] = {
+                "change_pending": change_pending(c, o),
+                "sample_issue": sample_issue(c, o) if o["status"] == "in_production" else None,
+            }
         spec = c.row_by(d.specs, order_id=o["id"], revision=a["revision"])
         batch = choose(lots(c, o, a["revision"]), a["batch_id"])
         effective = {**spec["fields"], **batch["counts"].get("terms", {})}
@@ -539,6 +593,7 @@ def my_work(c):
                     )
                 },
                 "order_status": o["status"] if a["revision"] == o["revision"] else "superseded",
+                **holds[o["id"]],
                 "batch_name": batch["counts"].get("name", ""),
                 "reported": sum(
                     p["delta"] - p["rejected"]
@@ -574,6 +629,7 @@ def my_work(c):
 @post("/orders/{oid}/release", s.Version, "leader")
 def release(c, b):
     o = c.order(b.expected_version)
+    require_stable_terms(c, o)
     q = latest(c, d.quotes, o)
     p = latest(c, d.plans, o)
     if (
@@ -585,19 +641,7 @@ def release(c, b):
     ):
         fail(409, "commercial_or_feasibility_block")
     f = c.spec(o)["fields"]
-    if f["sample_required"]:
-        records = d.rows(c.db, d.samples, order_id=o["id"], revision=o["revision"])
-        if not records or max(records, key=lambda r: r["created_at"])["decision"] != "accepted":
-            fail(409, "sample_not_accepted")
-    if f["sample_required"]:
-        last = max(records, key=lambda r: r["created_at"])
-        if any(
-            a["decision"] == "decline"
-            for a in d.rows(
-                c.db, d.approvals, order_id=o["id"], subject="sample", subject_id=last["id"]
-            )
-        ):
-            fail(409, "buyer_rejected_sample")
+    require_sample(c, o)
     stage = limiting_stage(f)
     offers = d.rows(
         c.db,

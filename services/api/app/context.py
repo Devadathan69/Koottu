@@ -16,6 +16,12 @@ from .receipts import open_receipt, seal
 api = APIRouter(prefix="/v1")
 
 
+def identity_lock(user):
+    return int.from_bytes(
+        hashlib.sha256(("identity/" + user).encode()).digest()[:8], "big", signed=True
+    )
+
+
 class Context:
     def __init__(self, request, db, write=False, *, read_only=False):
         self.req, self.db = request, db
@@ -27,10 +33,7 @@ class Context:
         self.email = (self.claims.get("email") or "").lower()
         self.params = request.path_params
         if not read_only and db.get_bind().dialect.name == "postgresql":
-            user_lock = int.from_bytes(
-                hashlib.sha256(("identity/" + self.user).encode()).digest()[:8], "big", signed=True
-            )
-            db.execute(sa.text("select pg_advisory_xact_lock(:key)"), {"key": user_lock})
+            db.execute(sa.text("select pg_advisory_xact_lock(:key)"), {"key": identity_lock(self.user)})
         self.profile = d.one(db, d.profiles, id=self.user)
         if not self.profile:
             if read_only:
@@ -196,14 +199,15 @@ def register(method, path, schema=None, roles=(), *, read_only=False):
                     + "/"
                     + (
                         "personal"
-                        if path in ("/groups", "/invites/respond", "/me/consent", "/me/removal")
+                        if path in ("/groups", "/invites/respond", "/invites/request",
+                                    "/me/consent", "/me/removal")
                         else c.group or "personal"
                     )
                 )
                 if write:
-                    key = request.headers.get("Idempotency-Key", "")
+                    raw_key = request.headers.get("Idempotency-Key", "")
                     try:
-                        UUID(key)
+                        key = str(UUID(raw_key))
                     except ValueError:
                         fail(422, "idempotency_uuid_required")
                     canonical = [
@@ -222,6 +226,9 @@ def register(method, path, schema=None, roles=(), *, read_only=False):
                         )
                         db.execute(sa.text("select pg_advisory_xact_lock(:k)"), {"k": lock})
                     prior = d.one(db, d.commands, principal=principal, event_key=key)
+                    if not prior and key != raw_key:
+                        # Older clients could have a receipt using their original spelling.
+                        prior = d.one(db, d.commands, principal=principal, event_key=raw_key)
                     if prior:
                         if prior["fingerprint"] != fingerprint:
                             fail(409, "event_key_conflict")

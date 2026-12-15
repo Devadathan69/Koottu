@@ -12,6 +12,24 @@ import '../shared/forms.dart';
 import '../shared/ui.dart';
 import 'experience.dart';
 
+// 0.1 × 3 must be sent as 0.3. A floating-point product with extra
+// decimal places is rejected before the API can check the sample.
+String sampleConsumption(String measurement, int quantity) {
+  if (!validConsumption(measurement) || quantity <= 0) {
+    throw const ApiIssue('invalidValue', 422);
+  }
+  final parts = normalizeDigits(measurement).split('.');
+  final scaled =
+      BigInt.parse(parts.first.isEmpty ? '0' : parts.first) *
+          BigInt.from(10000) +
+      BigInt.parse((parts.length > 1 ? parts.last : '').padRight(4, '0'));
+  final digits = (scaled * BigInt.from(quantity)).toString().padLeft(5, '0');
+  final point = digits.length - 4;
+  final fraction = digits.substring(point).replaceFirst(RegExp(r'0+$'), '');
+  if (point > 8) throw const ApiIssue('invalidValue', 422);
+  return digits.substring(0, point) + (fraction.isEmpty ? '' : '.$fraction');
+}
+
 class OrderDetail extends ConsumerStatefulWidget {
   final String id, section;
   const OrderDetail(this.id, {this.section = 'overview', super.key});
@@ -30,8 +48,9 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
     body: {'expected_version': o['version'], ...body},
   );
   Future<void> form(Json o, String op, String name, List<Input> fields) async {
+    final generation = api.generation;
     final f = await edit(context, name, fields, submit: 'confirm');
-    if (f == null) return;
+    if (f == null || !mounted || api.generation != generation) return;
     await mutate(o, op, f);
   }
 
@@ -58,10 +77,15 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
           },
         ),
         const Input('label', 'description'),
-        const Input('quantity', 'consumption', initial: '1'),
+        const Input(
+          'quantity',
+          'consumption',
+          kind: 'consumption',
+          initial: '1',
+        ),
         const Input('unit', 'unit'),
         const Input('unit_price_paise', 'rate', kind: 'money'),
-        const Input('waste_percent', 'waste', initial: '0'),
+        const Input('waste_percent', 'waste', kind: 'percent', initial: '0'),
         Input(
           'provenance',
           'source',
@@ -100,10 +124,10 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
         if (source != null) {
           f['sample_id'] = source['sample_id'];
           f['measurement'] = source['measurement'];
-          f['quantity'] =
-              (double.parse(source['value'].toString()) *
-                      o['spec']['fields']['quantity'])
-                  .toString();
+          f['quantity'] = sampleConsumption(
+            source['value'].toString(),
+            o['spec']['fields']['quantity'],
+          );
         }
       }
       lines.add(f);
@@ -143,6 +167,7 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
           'offered_price_paise',
           'unitPrice',
           kind: 'money',
+          min: 1,
           initial:
               ((o['quote']['snapshot']['offered_price_paise'] ??
                           o['spec']['fields']['unit_price_paise']) /
@@ -165,18 +190,22 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
         choices: {'accepted': t('accept'), 'rejected': t('reject')},
       ),
       const Input('criteria', 'criteria'),
-      const Input('measurement', 'sampleMetric', required: false),
-      const Input('value', 'sampleValue', required: false),
+      const Input(
+        'measurement',
+        'sampleMetric',
+        maxLength: 80,
+        required: false,
+      ),
+      const Input('value', 'sampleValue', kind: 'consumption', required: false),
       const Input('photo', 'samplePhoto', kind: 'bool'),
     ]);
     if (f == null) return;
     final label = f.remove('measurement'), value = f.remove('value');
     if (label != null || value != null) {
-      final number = double.tryParse(normalizeDigits(value?.toString() ?? ''));
-      if (label == null || number == null || number <= 0) {
+      if (label == null || value == null) {
         throw const ApiIssue('invalidValue', 422);
       }
-      f['observations'] = {label: number};
+      f['observations'] = {label: value};
     }
     if (f.remove('photo') == true) {
       final pick = await FilePicker.pickFiles(
@@ -198,6 +227,9 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
   Future<void> offer(Json o) async {
     final team = await api.read('/team');
     if (!mounted) return;
+    if (!(team['items'] as List).any((m) => m['role'] == 'member')) {
+      throw const ApiIssue('needMember', 422);
+    }
     await form(o, 'assignments', 'allocate', [
       if (o['batches'].length > 1)
         Input('batch_id', 'batchName', choices: lotNames(o)),
@@ -220,7 +252,7 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
             v: t(v),
         },
       ),
-      const Input('quantity', 'quantity', kind: 'int'),
+      const Input('quantity', 'quantity', kind: 'int', min: 1, max: 10000000),
       Input('due', 'due', kind: 'date', initial: o['spec']['fields']['due']),
       const Input('rate_paise', 'rate', kind: 'money'),
     ]);
@@ -307,7 +339,9 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
             figure(context, t('margin'), '${q['margin_percent']}%'),
           ], gap: 3),
         ),
-      if (q != null && ['quoted', 'paused'].contains(o['status']))
+      if (q != null &&
+          o['quote']?['status'] != 'approved' &&
+          ['quoted', 'paused'].contains(o['status']))
         button('reviseQuote', Icons.edit_note, () => costs(o)),
       if (plan != null)
         Panel(
@@ -345,7 +379,8 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
         ),
       if (o['experience'] case final Json experience)
         ExperienceCapacity(experience),
-      if (q != null)
+      if (q != null &&
+          !['closed', 'settlement_pending', 'delivered'].contains(o['status']))
         button(
           'checkPlan',
           Icons.fact_check_outlined,
@@ -402,21 +437,37 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
           '${b['counts']['name'] ?? b['id'].toString().substring(0, 8)} · ${orderQuantity(context, b['quantity'], o['spec']['fields']['unit'])}',
   };
   Widget production(Json o) {
+    final held = hasOpenChange(o);
+    final allocatable =
+        !held &&
+        const [
+          'proposed',
+          'quoted',
+          'agreed',
+          'in_production',
+        ].contains(o['status']);
+    final canSample = !const [
+      'delivered',
+      'settlement_pending',
+      'closed',
+    ].contains(o['status']);
     return StackList([
       subheading(context, 'allocate'),
-      if ([
-        'proposed',
-        'quoted',
-        'agreed',
-        'in_production',
-      ].contains(o['status']))
+      if (held) Notice(t('change_requires_work_review')),
+      if (allocatable)
         button(
           'splitBatch',
           Icons.call_split,
           () => form(o, 'split-batch', 'splitBatch', [
             Input('batch_id', 'batchName', choices: lotNames(o)),
             const Input('name', 'newBatchName'),
-            const Input('quantity', 'quantity', kind: 'int'),
+            const Input(
+              'quantity',
+              'quantity',
+              kind: 'int',
+              min: 1,
+              max: 10000000,
+            ),
             const Input('remaining_name', 'remainingBatchName'),
           ]),
         ),
@@ -430,17 +481,26 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
             Text('${t(a['status'])} · ${a['due']} · ${money(a['rate_paise'])}'),
           ], gap: 2),
         ),
-      button('proposeWork', Icons.group_add_outlined, () => offer(o)),
-      button('sampleReview', Icons.fact_check_outlined, () => sample(o)),
-      if ((o['samples'] as List).isNotEmpty)
+      if (allocatable)
+        button('proposeWork', Icons.group_add_outlined, () => offer(o)),
+      if (canSample && o['sample_issue'] == 'buyer_rejected_sample')
+        Notice("${t('sampleReview')} · ${t('buyer')} · ${t('declined')}"),
+      if (canSample)
+        button('sampleReview', Icons.fact_check_outlined, () => sample(o)),
+      if (canSample &&
+          (o['samples'] as List).any(
+            (sample) => sample['revision'] == o['revision'],
+          ))
         button('shareSample', Icons.link, () => share(o, 'sample')),
       for (final r in o['samples'])
         figure(context, t('sampleReview'), t(r['decision'])),
-      if (o['status'] == 'agreed')
+      if (o['status'] == 'agreed' && !held)
         ActionButton(
           'release',
           Icons.play_circle_outline,
-          o['plan']?['result']?['status'] == 'confirmed' && !busy
+          o['plan']?['result']?['status'] == 'confirmed' &&
+                  o['sample_issue'] == null &&
+                  !busy
               ? () => act(() async {
                   if (await confirmDialog(
                     context,
@@ -471,70 +531,128 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
           ], gap: 3),
         ),
       for (final p in o['progress'])
-        if (p['delta'] > p['accepted'] + p['rejected'])
-          button(
-            'inspect',
-            Icons.checklist,
-            () => form(o, '/batches/${p['batch_id']}/inspect', 'inspect', [
-              Input('progress_id', 'reportId', initial: p['id']),
-              const Input('accepted', 'acceptedQty', kind: 'int'),
-              const Input('rejected', 'rejectedQty', kind: 'int'),
-              const Input('criteria', 'criteria'),
-            ]),
-          ),
+        if (p['revision'] == o['revision'] &&
+            o['status'] == 'in_production' &&
+            p['delta'] > p['accepted'] + p['rejected'])
+          inspection(o, p),
     ]);
+  }
+
+  Widget inspection(Json o, Json report) {
+    final remaining =
+        (report['delta'] - report['accepted'] - report['rejected']) as int;
+    final assignment = (o['assignments'] as List)
+        .where((a) => a['id'] == report['assignment_id'])
+        .firstOrNull;
+    final summary = [
+      o['member_names']?[report['actor_id']] ?? report['actor_id'],
+      if (assignment != null) t(assignment['operation']),
+      lotNames(o)[report['batch_id']],
+      '${t('inspect')} · ${orderQuantity(context, remaining, o['spec']['fields']['unit'])}',
+    ].whereType<String>().join('\n');
+    return Panel(
+      StackList([
+        Text(summary),
+        button('inspect', Icons.checklist, () async {
+          final generation = api.generation;
+          final f = await edit(
+            context,
+            'inspect',
+            [
+              Input('accepted', 'acceptedQty', kind: 'int', max: remaining),
+              Input(
+                'rejected',
+                'rejectedQty',
+                kind: 'int',
+                max: remaining,
+                check: (fields) {
+                  final accepted = parseWhole(fields['accepted']!);
+                  final rejected = parseWhole(fields['rejected']!);
+                  if (accepted == null || rejected == null) return null;
+                  final total = accepted + rejected;
+                  return total == 0 || total > remaining
+                      ? 'inspection_exceeds_report'
+                      : null;
+                },
+              ),
+              const Input('criteria', 'criteria'),
+            ],
+            detail: summary,
+            submit: 'confirm',
+          );
+          if (!mounted || generation != api.generation || f == null) return;
+          await mutate(o, '/batches/${report['batch_id']}/inspect', {
+            ...f,
+            'progress_id': report['id'],
+          });
+        }),
+      ]),
+    );
   }
 
   Widget finances(Json o) => StackList([
     for (final p in o['payments'])
       Panel(
-        figure(
-          context,
-          [
-            if (p['method'] == 'sandbox') t('sandbox'),
-            t(p['direction']),
-            t(p['status']),
-          ].join(' · '),
-          money(p['amount_paise'], api.language),
-        ),
+        StackList([
+          if (p['member_id'] != null)
+            Text(o['member_names']?[p['member_id']] ?? p['member_id']),
+          figure(
+            context,
+            [
+              if (p['method'] != null) t(p['method']),
+              t(p['direction']),
+              t(p['status']),
+            ].join(' · '),
+            money(p['amount_paise'], api.language),
+          ),
+          if (p['paid_on'] != null)
+            figure(context, t('paymentDate'), p['paid_on']),
+          if (p['evidence'] != null)
+            figure(context, t('evidence'), p['evidence']),
+          if (canReviewPayment(p))
+            button(
+              'reviewEvidence',
+              Icons.fact_check_outlined,
+              () => reviewPayment(context, api, p),
+            ),
+        ]),
       ),
-    for (final payment in o['payments'])
-      if (canReviewPayment(payment))
-        button(
-          'reviewEvidence',
-          Icons.fact_check_outlined,
-          () => reviewPayment(context, api, payment),
-        ),
     button('recordPayment', Icons.receipt_long_outlined, () async {
       final generation = api.generation;
       final team = await api.read('/team');
       if (!mounted || api.generation != generation) return;
-      final f = await edit(context, 'recordPayment', [
+      final members = <String, String>{
+        for (final m in team['items'])
+          if (m['role'] == 'member') m['id']: m['name'],
+      };
+      final direction = await edit(context, 'recordPayment', [
         Input(
           'direction',
           'direction',
           choices: {
             'buyer_receipt': t('buyer_receipt'),
-            'member_payment': t('member_payment'),
+            if (members.isNotEmpty) 'member_payment': t('member_payment'),
           },
         ),
-        Input(
-          'member_id',
-          'memberIfPaid',
-          required: false,
-          choices: {
-            for (final m in team['items'])
-              if (m['role'] == 'member') m['id']: m['name'],
-          },
-        ),
+      ]);
+      if (direction == null || !mounted || api.generation != generation) return;
+      final outgoing = direction['direction'] == 'member_payment';
+      final f = await edit(context, direction['direction'], [
+        if (outgoing) Input('member_id', 'memberIfPaid', choices: members),
         Input(
           'method',
           'paymentMethod',
           choices: {
-            for (final k in ['cash', 'bank', 'upi', 'other']) k: t(k),
+            for (final k in [
+              'cash',
+              'bank',
+              'upi',
+              if (api.demo || outgoing) 'other',
+            ])
+              k: t(k),
           },
         ),
-        const Input('amount_paise', 'amount', kind: 'money'),
+        const Input('amount_paise', 'amount', kind: 'money', min: 1),
         Input(
           'status',
           'status',
@@ -551,14 +669,22 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
           },
         ),
         const Input('paid_on', 'paymentDate', kind: 'date', required: false),
-        const Input('evidence', 'evidence', required: false, maxLength: 400),
+        Input(
+          'evidence',
+          'paymentReference',
+          required: false,
+          maxLength: 400,
+          check: (fields) =>
+              fields['evidence']!.isEmpty &&
+                  (outgoing && !api.demo ||
+                      fields['paid_on']!.isNotEmpty ||
+                      fields['status'] == 'confirmed')
+              ? 'payment_reference_required'
+              : null,
+        ),
       ]);
-      if (f == null || !mounted) return;
-      if ((f['paid_on'] != null ||
-              f['direction'] == 'member_payment' && !api.demo) &&
-          f['evidence'] == null) {
-        throw const ApiIssue('payment_reference_required', 422);
-      }
+      if (f == null || !mounted || generation != api.generation) return;
+      f.addAll(direction);
       final needsReview = f['status'] == 'confirmed' || f['paid_on'] != null;
       final reviewed = needsReview
           ? await confirmDialog(
@@ -582,51 +708,73 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
       }
       await mutate(o, 'payments', {...f, 'reviewed': reviewed});
     }),
-    if (o['status'] == 'delivered' &&
-        !o['approvals'].any(
+    if ((o['status'] == 'delivered' ||
+            o['status'] == 'paused' &&
+                (o['approvals'] as List).any(
+                  (a) =>
+                      a['subject'] == 'delivery' &&
+                      a['version'] == o['revision'] &&
+                      a['decision'] == 'decline',
+                )) &&
+        !(o['approvals'] as List).any(
           (a) =>
               a['subject'] == 'delivery' &&
               a['version'] == o['revision'] &&
               a['decision'] == 'approve',
         ))
-      button('shareDelivery', Icons.link, () => share(o, 'delivery')),
-    if (o['status'] == 'delivered' &&
+      button('shareDelivery', Icons.link, () async {
+        if (o['status'] == 'delivered') return share(o, 'delivery');
+        final generation = api.generation;
+        final review = await edit(context, 'shareDelivery', [
+          const Input('reason', 'reason'),
+          const Input('safety_reviewed', 'reviewSafeWork', kind: 'bool'),
+        ]);
+        if (review == null || !mounted || generation != api.generation) return;
+        final reopened = await mutate(o, 'resubmit-delivery', review);
+        if (!mounted || generation != api.generation) return;
+        await share({...o, 'version': reopened['version']}, 'delivery');
+      }),
+    if (['delivered', 'settlement_pending'].contains(o['status']) &&
         o['approvals'].any(
           (a) =>
               a['subject'] == 'delivery' &&
               a['version'] == o['revision'] &&
               a['decision'] == 'approve',
         ))
-      button('settlement', Icons.calculate_outlined, () async {
-        final fields = await edit(context, 'settlement', [
-          const Input(
-            'actual_cost_paise',
-            'actualCosts',
-            kind: 'money',
-            required: false,
-          ),
-        ]);
-        if (fields == null || !mounted) return;
-        final amount = fields['actual_cost_paise'];
-        if (amount != null &&
-            !await confirmDialog(
-              context,
-              'settlement',
-              '${t("actualCosts")} · ${money(amount)}',
-            )) {
-          return;
-        }
-        await mutate(o, 'settlements', {
-          'actual_cost_paise': ?amount,
-          'reviewed_costs': amount != null,
-        });
-      }),
+      button(
+        o['status'] == 'settlement_pending' ? 'reviseSettlement' : 'settlement',
+        Icons.calculate_outlined,
+        () async {
+          final fields = await edit(context, 'settlement', [
+            const Input(
+              'actual_cost_paise',
+              'actualCosts',
+              kind: 'money',
+              required: false,
+            ),
+          ]);
+          if (fields == null || !mounted) return;
+          final amount = fields['actual_cost_paise'];
+          if (amount != null &&
+              !await confirmDialog(
+                context,
+                'settlement',
+                '${t("actualCosts")} · ${money(amount)}',
+              )) {
+            return;
+          }
+          await mutate(o, 'settlements', {
+            'actual_cost_paise': ?amount,
+            'reviewed_costs': amount != null,
+          });
+        },
+      ),
     for (final st in o['settlements'])
       Panel(
         StackList([
           figure(context, t('settlement'), t(st['status'])),
           for (final a in (st['snapshot']['members'] ?? {}).entries)
-            figure(context, a.key, money(a.value)),
+            figure(context, o['member_names']?[a.key] ?? a.key, money(a.value)),
           if (st['status'] == 'proposed')
             button('approveSettlement', Icons.check, () async {
               if (await confirmDialog(
@@ -643,10 +791,17 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
       if (ca['status'] == 'pending')
         Panel(
           StackList([
+            Text(o['member_names']?[ca['member_id']] ?? ca['member_id']),
             Text(ca['reason']),
             button('resolve', Icons.edit_note, () async {
               final f = await edit(context, 'resolve', [
-                const Input('adjustment_paise', 'adjustmentPaise', kind: 'int'),
+                const Input(
+                  'adjustment_paise',
+                  'adjustmentPaise',
+                  kind: 'int',
+                  min: -1000000000000,
+                  max: 1000000000000,
+                ),
                 const Input('reason', 'reason'),
               ]);
               if (f != null) {
@@ -763,7 +918,13 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
                   kind: 'money',
                   required: !api.demo,
                 ),
-                const Input('affected_quantity', 'affectedQty', kind: 'int'),
+                const Input(
+                  'affected_quantity',
+                  'affectedQty',
+                  kind: 'int',
+                  min: 1,
+                  max: 10000000,
+                ),
                 const Input(
                   'material_per_unit_paise',
                   'extraMaterial',
@@ -774,7 +935,12 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
                   'extraLabour',
                   kind: 'money',
                 ),
-                const Input('minutes_per_unit', 'minutesPerUnit', kind: 'int'),
+                const Input(
+                  'minutes_per_unit',
+                  'minutesPerUnit',
+                  kind: 'int',
+                  max: 10000000,
+                ),
                 const Input('revised_due', 'revisedDue', kind: 'date'),
                 Input(
                   'handling',
@@ -859,14 +1025,8 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
         ]),
         color: KoottuColors.honey,
       ),
-    if (!List.of(o['changes']).any(
-      (x) => [
-        'investigating',
-        'awaiting_approval',
-        'approved',
-        'declined_pending_review',
-      ].contains(x['status']),
-    ))
+    if (const ['agreed', 'in_production'].contains(o['status']) &&
+        !hasOpenChange(o))
       button(
         'requestChange',
         Icons.edit_note,
@@ -875,6 +1035,15 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
         ]),
       ),
   ]);
+  bool hasOpenChange(Json order) => (order['changes'] as List).any(
+    (change) => const [
+      'investigating',
+      'awaiting_approval',
+      'approved',
+      'declined_pending_review',
+    ].contains(change['status']),
+  );
+
   @override
   Widget build(BuildContext c) => PageFrame(
     'orderDetail',
@@ -902,7 +1071,7 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
                         style: Theme.of(c).textTheme.titleMedium,
                       ),
                       Text(
-                        "${orderQuantity(c, f['quantity'], f['unit'])} · ${money(f['unit_price_paise'])}",
+                        "${orderQuantity(c, f['quantity'], f['unit'])} · ${money(o['quote']?['snapshot']?['offered_price_paise'] ?? f['unit_price_paise'])}",
                       ),
                       Text(f['finish']),
                       Text(f['due']),
@@ -961,12 +1130,16 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
             () => assistantTool(c, api, widget.id),
           ),
           subheading(c, 'timeline'),
-          for (final event in o['timeline'].reversed)
+          for (final event in o['timeline'].reversed) ...[
             figure(
               c,
               t(event['kind']),
               event['created_at'].toString().split('T')[0],
             ),
+            if (event['kind'] == 'buyer_message' &&
+                event['payload']?['text'] is String)
+              SelectableText(event['payload']['text']),
+          ],
         ] else if (section == 'feasibility')
           costsView(o)
         else if (section == 'accounts')

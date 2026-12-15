@@ -73,7 +73,13 @@ class _AccountsState extends ConsumerState<_Accounts> with ApiActions {
           for (final method in ['cash', 'bank', 'upi']) method: t(method),
         },
       ),
-      const Input('amount_paise', 'amount', kind: 'money'),
+      Input(
+        'amount_paise',
+        'amount',
+        kind: 'money',
+        min: 1,
+        max: order['payable_paise'],
+      ),
       const Input('paid_on', 'paymentDate', kind: 'date'),
       const Input('evidence', 'paymentReference', maxLength: 400),
     ]);

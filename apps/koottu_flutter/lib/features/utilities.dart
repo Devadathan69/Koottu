@@ -390,27 +390,17 @@ class _UtilitiesState extends ConsumerState<Utilities> with ApiActions {
           ActionButton(
             'joinGroup',
             Icons.person_add_alt_outlined,
-            () => act(() async {
-              final f = await edit(c, 'joinGroup', [
-                const Input('token', 'inviteCode'),
-                Input(
-                  'decision',
-                  'decision',
-                  choices: {'accept': t('accept'), 'decline': t('decline')},
-                ),
-              ]);
-              if (f != null) {
-                final r = await api.request(
-                  'POST',
-                  '/invites/respond',
-                  body: f,
-                );
-                if (f['decision'] == 'accept') {
-                  await api.selectGroup(r['group_id']);
-                  if (c.mounted) c.go(landing(api.role));
-                }
-              }
-            }),
+            busy
+                ? null
+                : () => act(() async {
+                    final f = await edit(c, 'joinGroup', [
+                      const Input('token', 'inviteCode'),
+                    ]);
+                    if (f != null && c.mounted) {
+                      final code = api.invitationCode(f['token']);
+                      c.push('/invite/$code');
+                    }
+                  }),
           ),
           ActionButton(
             'exportAccount',

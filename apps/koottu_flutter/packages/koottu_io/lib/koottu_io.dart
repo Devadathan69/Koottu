@@ -5,6 +5,8 @@ import 'local_records.dart';
 import 'connection_native.dart'
     if (dart.library.js_interop) 'connection_web.dart';
 
+export 'local_records.dart' show LocalRecords;
+
 final _dio = Dio(
   BaseOptions(
     connectTimeout: const Duration(seconds: 10),
@@ -45,14 +47,22 @@ Future<(int, Map<String, dynamic>)> send(
     );
   }
   final raw = result.data?.trim() ?? '';
-  final decoded = raw.isEmpty ? <String, dynamic>{} : jsonDecode(raw);
-  return (result.statusCode ?? 503, Map<String, dynamic>.from(decoded as Map));
+  final status = result.statusCode ?? 503;
+  // A reverse proxy may return HTML or plain text for 429/5xx. Keep the
+  // status so the queue backs off instead of treating the device as offline.
+  try {
+    final decoded = raw.isEmpty ? <String, dynamic>{} : jsonDecode(raw);
+    if (decoded is Map<String, dynamic>) return (status, decoded);
+  } on FormatException {
+    // Treat a malformed success response as a missing upstream receipt.
+  }
+  return (status >= 400 ? status : 502, {'code': 'request_failed'});
 }
 
-final _db = LocalRecords(connection());
-final readLocal = _db.read;
-final writeLocal = _db.write;
-final forgetSession = _db.forgetSession;
-final recordsWithPrefix = _db.valuesFor;
-final insertLocalOnce = _db.insertOnce;
-final replaceLocal = _db.replace;
+final localRecords = LocalRecords(connection());
+final readLocal = localRecords.read;
+final writeLocal = localRecords.write;
+final forgetSession = localRecords.forgetSession;
+final recordsWithPrefix = localRecords.valuesFor;
+final insertLocalOnce = localRecords.insertOnce;
+final replaceLocal = localRecords.replace;
