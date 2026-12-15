@@ -20,8 +20,8 @@ BODY = {"expected_version": 1, "language": "en"}
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
-    for key in ("LLM_MODEL", "LLM_API_KEY", "LLM_BASE_URL"):
-        monkeypatch.delenv(key, raising=False)
+    for variable in ("LLM_MODEL", "LLM_API_KEY", "LLM_BASE_URL"):
+        monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(llm, "call", lambda *_: pytest.fail("Unexpected model request"))
 
 
