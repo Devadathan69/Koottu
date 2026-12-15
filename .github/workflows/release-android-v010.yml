@@ -1,0 +1,54 @@
+name: Publish Koottu Android pilot 0.1.0
+on:
+  push:
+    branches: [release/android-v0.1.0]
+permissions: {}
+jobs:
+  publish:
+    if: github.repository == 'Devadathan69/Koottu'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      SOURCE_REVISION: 3a61ba127f391f0a9e0162eef8f4f89a642e4a84
+      APK: Koottu-v0.1.0.apk
+      APK_SHA: a8cf94287cad5f6362c125d732eb0625400e3190b5d59d3f4ec42af655d68ff3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the exact pilot build from the same repository
+        uses: actions/download-artifact@v4
+        with:
+          name: koottu-local-signing-3a61ba127f391f0a9e0162eef8f4f89a642e4a84
+          run-id: 49616238581
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/koottu-build
+      - name: Verify source and reproduce the owner-signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/koottu-build"
+          test "$(cat "$build/REVISION")" = "$SOURCE_REVISION"
+          echo "fcca2b4f2679012e32ca833d8600a5b79adf745eccb39c0e717a34cf548f3c2d  $build/unsigned.apk" | sha256sum -c -
+          cp "$build/unsigned.apk" "$APK"
+          # The delta contains the public signature and alignment changes only.
+          git apply --no-index --binary .github/pilot-v0.1.0/pilot-signature.patch
+          echo "$APK_SHA  $APK" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/cert.txt"
+          grep -Fi 'certificate SHA-256 digest: 55ff802aedf5fe45ec739825608cd022aab7a12dafb3e03e04dee4f891280ed8' "$RUNNER_TEMP/cert.txt"
+      - name: Publish the verified pilot and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create v0.1.0 "$APK" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$SOURCE_REVISION" \
+            --title 'Koottu v0.1.0 · First Android pilot' \
+            --notes-file .github/pilot-v0.1.0/notes.md --latest
+          gh release view v0.1.0 --repo "$GITHUB_REPOSITORY" --json url,tagName,isDraft,assets
