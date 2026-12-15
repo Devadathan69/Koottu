@@ -320,15 +320,9 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
                   () => c.push('/member/profile'),
                 ),
               if (tab == 'home')
-                Panel(
-                  StackList([
-                    Text(
-                      '${t("hello")}, ${api.me?['profile']['name']}',
-                      style: Theme.of(c).textTheme.titleLarge,
-                    ),
-                    Text(t('todayWork')),
-                  ], gap: 2),
-                  color: KoottuColors.peach,
+                DashboardGreeting(
+                  api.me?['profile']['name'] ?? '',
+                  t('todayWork'),
                 ),
               if (v['items'].isEmpty) Notice(t('emptyWork')),
               for (final a in (v['items'] as List).reversed) assignment(a),

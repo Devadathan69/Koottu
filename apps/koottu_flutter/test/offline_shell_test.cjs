@@ -3,6 +3,7 @@ const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const source = file => fs.readFileSync(path.resolve(__dirname, '../web', file), 'utf8');
 
 test('the offline shell caches only public files and survives disconnection', async () => {
   const release = path.resolve(__dirname, '../build/web');
@@ -12,10 +13,11 @@ test('the offline shell caches only public files and survives disconnection', as
   let unavailable = false;
   const cache = {
     async addAll(urls) {
-      for (const url of urls) {
-        const filename = path.join(release, new URL(url).pathname.slice(1) || 'index.html');
+      for (const request of urls) {
+        assert.equal(request.cache, 'no-cache');
+        const filename = path.join(release, new URL(request.url).pathname.slice(1) || 'index.html');
         assert.ok(fs.existsSync(filename), 'Missing release asset '+filename);
-        cached.set(String(url), new Response(fs.readFileSync(filename)));
+        cached.set(request.url, new Response(fs.readFileSync(filename)));
       }
     },
     async match(key) { return cached.get(key)?.clone(); },
@@ -27,12 +29,12 @@ test('the offline shell caches only public files and survives disconnection', as
       addEventListener(type, apply){ handlers[type]=apply; }, skipWaiting(){}},
     caches:{open:async()=>cache},
     fetch:async (request, options)=>{
-      if(request.url.endsWith('main.dart.js')) assert.equal(options.cache, 'no-cache');
+      assert.equal(options.cache, 'no-cache');
       if(unavailable) throw new Error('offline');
       return new Response('fresh shell');
     },
   };
-  vm.runInNewContext(fs.readFileSync(path.join(release,'koottu-offline.js'),'utf8'),scope);
+  vm.runInNewContext(source('koottu-offline.js'),scope);
   let result;
   handlers.install({waitUntil(promise){result=promise;}});
   await result;
@@ -45,12 +47,18 @@ test('the offline shell caches only public files and survives disconnection', as
   assert.equal(serve('v1/orders'),undefined);
   assert.equal(serve('v1/review/private-token'),undefined);
   assert.equal(serve('assets/private',{Authorization:'Bearer test'}),undefined);
+  // Discover a new build without mixing its program with the active build's fonts or words.
+  const assets = ['main.dart.js', 'assets/fonts/MaterialIcons-Regular.otf', 'assets/lib/l10n/app_ml.arb'];
+  async function installed(filename) {
+    const response = await serve(filename);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), fs.readFileSync(path.join(release,filename)));
+  }
   assert.equal(await (await serve('index.html')).text(),'fresh shell');
-  assert.equal(await (await serve('main.dart.js')).text(),'fresh shell');
+  assert.equal(await (await serve('flutter_bootstrap.js')).text(),'fresh shell');
+  for (const file of assets) await installed(file);
   unavailable=true;
-  assert.equal(await (await serve('index.html')).text(),'fresh shell');
-  assert.equal(await (await serve('main.dart.js')).text(),'fresh shell');
-  for (const filename of ['welcome_v2.png','assisted_v2.png','bag_v2.png','landscape_v2.png','mark.webp']) {
+  for (const file of [...assets, 'index.html', 'flutter_bootstrap.js']) await installed(file);
+  for (const filename of ['welcome_v2.png','assisted_v2.png','bag_v2.png','landscape_v2.png','mark.webp','community.webp','backwaters.webp']) {
     assert.ok((await (await serve('assets/assets/'+filename)).arrayBuffer()).byteLength > 0);
   }
   assert.ok((await (await serve('sqlite3.wasm')).arrayBuffer()).byteLength > 700000);
@@ -62,11 +70,11 @@ test('offline installation retries a dropped fetch once and never activates a pa
     const handlers = {};
     let attempts = 0, activated = 0, installation;
     const cache = {async addAll(urls) {
-      assert.ok(urls.some(url => url.pathname === '/main.dart.js'));
+      assert.ok(urls.some(request => new URL(request.url).pathname === '/main.dart.js'));
       if (++attempts === 1 || permanent) throw new TypeError('Failed to fetch');
     }};
     vm.runInNewContext(script, {
-      URL, setTimeout: fn => fn(), caches: {open: async () => cache},
+      URL, Request, setTimeout: fn => fn(), caches: {open: async () => cache},
       self: {
         location: {href: 'https://test.invalid/koottu-offline.js?v=2'},
         registration: {scope: 'https://test.invalid/'},
@@ -79,6 +87,52 @@ test('offline installation retries a dropped fetch once and never activates a pa
     else await installation;
     assert.equal(attempts, 2);
     assert.equal(activated, permanent ? 0 : 1);
+  }
+});
+
+test('updating a previous install waits for the matching shell without blocking offline startup', async () => {
+  const origin = 'https://koottu.example/';
+  const bootstrap = source('flutter_bootstrap.js')
+    .replace('{{flutter_js}}', '')
+    .replace('{{flutter_build_config}}', '')
+    .replace('{{flutter_service_worker_version}}', '"latest"');
+  const url = origin + 'koottu-offline.js?v=latest';
+  for (const state of ['first', 'current', 'upgrade', 'offline', 'timeout', 'unsupported']) {
+    let started = 0, timer;
+    const progress = {hidden: true};
+    const listeners = new Set();
+    const serviceWorker = {
+      controller: state === 'first' ? null : {scriptURL: state === 'current' ? url : url + '-old'},
+      register(scriptURL, options) {
+        assert.equal(scriptURL, url);
+        assert.equal(options.updateViaCache, 'none');
+        return state === 'offline' ? Promise.reject(new Error('offline')) : new Promise(() => {});
+      },
+      addEventListener(type, callback) { assert.equal(type,'controllerchange'); listeners.add(callback); },
+      removeEventListener(type, callback) { listeners.delete(callback); },
+    };
+    const launch = vm.runInNewContext(bootstrap, {
+      URL, document: {baseURI: origin, getElementById: () => progress},
+      navigator: state === 'unsupported' ? {} : {serviceWorker},
+      _flutter: {loader: {load() { started++; }}},
+      setTimeout(callback) { timer = callback; }, clearTimeout() { timer = undefined; },
+    });
+    if (state === 'upgrade' || state === 'timeout') {
+      await new Promise(resolve => setImmediate(resolve));
+      for (const changed of listeners) changed();
+      assert.equal(started, 0);
+      assert.equal(progress.hidden, false);
+      if (state === 'timeout') timer();
+      else {
+        serviceWorker.controller = {scriptURL: url};
+        for (const changed of listeners) changed();
+      }
+    }
+    await launch;
+    assert.equal(started, 1);
+    assert.equal(progress.hidden, true);
+    assert.equal(listeners.size, 0);
+    assert.equal(timer, undefined);
   }
 });
 

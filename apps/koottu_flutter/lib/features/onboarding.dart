@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../core/language.dart';
 import '../core/session.dart';
 import '../core/theme.dart';
+import '../shared/entry_widgets.dart';
 import '../shared/forms.dart';
 import '../shared/ui.dart';
 import 'mobile_challenge.dart';
@@ -69,312 +70,69 @@ class LanguageMenu extends ConsumerWidget {
   );
 }
 
-class Welcome extends ConsumerStatefulWidget {
+class Welcome extends ConsumerWidget {
   const Welcome({super.key});
 
   @override
-  ConsumerState<Welcome> createState() => _WelcomeState();
-}
+  Widget build(BuildContext context, WidgetRef ref) {
+    void choose(String role) => context.push(switch (role) {
+      'buyer' => '/buyer',
+      'operator' => '/assist',
+      _ => '/sign-in/$role',
+    });
 
-class _WelcomeState extends ConsumerState<Welcome>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _entrance;
-
-  @override
-  void initState() {
-    super.initState();
-    _entrance = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 2400),
-    )..forward();
-  }
-
-  @override
-  void dispose() {
-    _entrance.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext c) {
-    return AnimatedBuilder(
-      animation: _entrance,
-      builder: (context, _) => _buildWelcome(context),
-    );
-  }
-
-  Widget _buildWelcome(BuildContext c) {
-    final progress = MediaQuery.disableAnimationsOf(c) ? 1.0 : _entrance.value;
-    final waterProgress = Curves.easeOutCubic.transform(
-      (progress / .62).clamp(0.0, 1.0),
-    );
-    final settle = Curves.easeOutCubic.transform(
-      ((progress - .16) / .58).clamp(0.0, 1.0),
-    );
-    final roleReveal = Curves.easeOutCubic.transform(
-      ((progress - .52) / .40).clamp(0.0, 1.0),
-    );
-
-    void choose(String role) => c.push(
-      role == 'buyer'
-          ? '/buyer'
-          : role == 'operator'
-          ? '/assist'
-          : '/sign-in/$role',
-    );
-    final tiles = IgnorePointer(
-      ignoring: roleReveal == 0,
-      child: PairGrid([
-        Tile(
-          'groupLeader',
-          'leaderHint',
-          Icons.manage_accounts_outlined,
-          KoottuColors.lavender,
-          KoottuColors.voice,
-          () => choose('leader'),
-        ),
-        Tile(
-          'shgMember',
-          'memberHint',
-          Icons.assignment_ind_outlined,
-          KoottuColors.leaf,
-          KoottuColors.green,
-          () => choose('member'),
-        ),
-        Tile(
-          'buyer',
-          'buyerHint',
-          Icons.shopping_bag_outlined,
-          KoottuColors.sky,
-          KoottuColors.blue,
-          () => choose('buyer'),
-        ),
-        Tile(
-          'cafe',
-          'assistedHint',
-          Icons.support_agent_outlined,
-          KoottuColors.honey,
-          KoottuColors.amber,
-          () => choose('operator'),
-        ),
-      ]),
-    );
-    final brand = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Image.asset(
-          'assets/mark.webp',
-          width: 52,
-          height: 50,
-          excludeFromSemantics: true,
-        ),
-        const SizedBox(width: 9),
-        const Flexible(
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: AlignmentDirectional.centerStart,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Koottu',
-                  style: TextStyle(
-                    color: KoottuColors.word,
-                    fontSize: 30,
-                    height: 1.06,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                Text(
-                  'കൂട്ട്',
-                  style: TextStyle(color: KoottuColors.word, fontSize: 14),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-    final intro = _AnimatedIntro(settle: settle, context: c);
-    return Stack(
-      children: [
-        const Positioned.fill(child: ColoredBox(color: KoottuColors.cream)),
-        Positioned.fill(
-          child: IgnorePointer(
-            child: CustomPaint(
-              painter: _WaterFlowPainter(
-                progress: waterProgress,
-                opacity: (1 - settle).clamp(0.0, 1.0),
-              ),
-            ),
-          ),
-        ),
-        Scaffold(
-          backgroundColor: Colors.transparent,
-          body: SafeArea(
-            child: Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 18,
-                ),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1000),
-                  child: LayoutBuilder(
-                    builder: (c, box) {
-                      final wide = box.maxWidth >= 800;
-                      return StackList([
-                        Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 8,
-                          children: [brand, const LanguageMenu()],
-                        ),
-                        SizedBox(height: wide ? 22 : 0),
-                        if (wide)
-                          Panel(
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(18),
-                                    child: intro,
-                                  ),
-                                ),
-                                const SizedBox(width: 32),
-                                Expanded(
-                                  child: Opacity(
-                                    opacity: roleReveal,
-                                    child: Transform.translate(
-                                      offset: Offset(0, 18 * (1 - roleReveal)),
-                                      child: StackList([
-                                        heading(c, 'chooseRole'),
-                                        tiles,
-                                      ]),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            padding: const EdgeInsets.all(32),
-                          )
-                        else ...[
-                          intro,
-                          Opacity(
-                            opacity: roleReveal,
-                            child: Transform.translate(
-                              offset: Offset(0, 18 * (1 - roleReveal)),
-                              child: tiles,
-                            ),
-                          ),
-                        ],
-                        if (developerDemo && ref.watch(sessionProvider).demo)
-                          Center(
-                            child: Text(
-                              tr(c, 'syntheticDemo'),
-                              style: const TextStyle(
-                                color: KoottuColors.muted,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ),
-                        if (!wide)
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(12),
-                            child: Image.asset(
-                              'assets/landscape_v2.png',
-                              height: 46,
-                              fit: BoxFit.cover,
-                              excludeFromSemantics: true,
-                            ),
-                          ),
-                      ], gap: 14);
-                    },
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _AnimatedIntro extends StatelessWidget {
-  final double settle;
-  final BuildContext context;
-  const _AnimatedIntro({required this.settle, required this.context});
-
-  @override
-  Widget build(BuildContext _) {
-    final finalIntro = Column(
-      children: [
-        Image.asset(
-          'assets/welcome_v2.png',
-          width: 450,
-          fit: BoxFit.contain,
-          excludeFromSemantics: true,
-        ),
-        const SizedBox(height: 14),
-        Text(
+    final intro = StackList([
+      const EntryBanner('community', aspect: 2.34),
+      const SizedBox(height: 4),
+      Semantics(
+        header: true,
+        child: Text(
           tr(context, 'welcome'),
-          textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.headlineMedium,
         ),
-        const SizedBox(height: 7),
-        Text(
-          tr(context, 'tagline'),
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 16, color: KoottuColors.muted),
+      ),
+      Text(tr(context, 'tagline'), style: entryBody),
+    ], gap: 7);
+    final roles = StackList([
+      LayoutBuilder(
+        builder: (c, constraints) => Row(
+          children: [
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: constraints.maxWidth - 18),
+              child: Text(
+                tr(context, 'rolePrompt'),
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: KoottuColors.green,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(child: Divider(height: 1)),
+          ],
         ),
-      ],
-    );
-    final splash = Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Text(
-          tr(context, 'welcomeTo'),
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            color: KoottuColors.green,
-            fontSize: 20,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 1.2,
-          ),
+      ),
+      for (final role in roleKeys.keys)
+        RoleChoice(
+          title: tr(context, roleKeys[role]!),
+          description: tr(context, switch (role) {
+            'leader' => 'leaderHint',
+            'member' => 'memberHint',
+            'buyer' => 'buyerHint',
+            _ => 'assistedHint',
+          }),
+          role: role,
+          onTap: () => choose(role),
         ),
-        const SizedBox(height: 4),
-        Text(
-          'Koottu',
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            color: KoottuColors.word,
-            fontSize: 58,
-            height: 1,
-            fontWeight: FontWeight.w900,
-            letterSpacing: -1.5,
-          ),
-        ),
-      ],
-    );
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        Opacity(
-          opacity: settle,
-          child: Transform.translate(
-            offset: Offset(0, 18 * (1 - settle)),
-            child: finalIntro,
-          ),
-        ),
-        Opacity(
-          opacity: (1 - settle).clamp(0.0, 1.0),
-          child: Transform.scale(
-            scale: 1.0 + (.12 * (1 - settle)),
-            child: splash,
-          ),
-        ),
-      ],
+      if (developerDemo && ref.watch(sessionProvider).demo)
+        Text(tr(context, 'syntheticDemo'), style: entryBody),
+    ], gap: 10);
+
+    return EntryLayout(
+      header: const EntryHeader(language: LanguageMenu()),
+      introduction: intro,
+      actions: roles,
     );
   }
 }
@@ -618,27 +376,18 @@ class _SignInState extends ConsumerState<SignIn> with ApiActions {
     final sent = sentTo != null;
     final locked = busy || (phones && sendingSms);
     final form = StackList([
-      Row(
-        children: [
-          Image.asset(
-            'assets/mark.webp',
-            width: 44,
-            height: 44,
-            excludeFromSemantics: true,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Semantics(
-              container: true,
-              header: true,
-              child: Text(
-                tr(c, 'signIn'),
-                style: Theme.of(c).textTheme.headlineMedium,
-              ),
-            ),
-          ),
-        ],
+      Semantics(
+        header: true,
+        child: Text(
+          tr(c, 'signIn'),
+          style: Theme.of(c).textTheme.headlineMedium,
+        ),
       ),
+      if (!viaInvite && !demo && (mobile || (mode == 'code' && !sent)))
+        Text(
+          tr(c, mobile ? 'smsSignInHelp' : 'emailSignInHelp'),
+          style: entryBody,
+        ),
       if (session.sessionExpired) Notice(tr(c, 'session_expired')),
       if (session.startupError != null)
         Notice(tr(c, session.startupError!), error: true),
@@ -649,6 +398,7 @@ class _SignInState extends ConsumerState<SignIn> with ApiActions {
             'phone' => 'inviteMatchPhone',
             _ => 'invitePrivacy',
           }),
+          style: entryBody,
         ),
       // Keep the challenge mounted when switching methods so an in-flight
       // code and its resend limit stay tied to the original mobile number.
@@ -668,7 +418,10 @@ class _SignInState extends ConsumerState<SignIn> with ApiActions {
           keyboardType: TextInputType.emailAddress,
           enabled: !sent && !locked,
           autofillHints: const [AutofillHints.email],
-          decoration: InputDecoration(labelText: tr(c, 'email')),
+          decoration: InputDecoration(
+            prefixIcon: const Icon(Icons.alternate_email_rounded),
+            labelText: tr(c, 'email'),
+          ),
         ),
         if (demo || mode == 'password' || (mode == 'recover' && sent))
           TextField(
@@ -780,31 +533,69 @@ class _SignInState extends ConsumerState<SignIn> with ApiActions {
             label: Text(tr(c, 'retry')),
           ),
       ],
-      if (phones)
+      if (phones) ...[
+        Row(
+          children: [
+            const Expanded(child: Divider(height: 1)),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Text(tr(c, 'signInOr'), style: entryBody),
+            ),
+            const Expanded(child: Divider(height: 1)),
+          ],
+        ),
         OutlinedButton.icon(
           onPressed: locked
               ? null
               : () => switchMode(mobile ? 'code' : 'mobile'),
           icon: Icon(
-            mobile ? Icons.mail_outline : Icons.phone_android_outlined,
+            mobile ? Icons.mail_outline_rounded : Icons.phone_android_outlined,
+            size: 21,
           ),
           label: Text(
             tr(c, mobile ? 'useEmailInstead' : 'useMobileNumber'),
             textAlign: TextAlign.center,
           ),
         ),
-      if (mobile)
-        Text(
-          tr(c, 'linkPhoneHint'),
-          style: const TextStyle(color: KoottuColors.muted, fontSize: 14),
+      ],
+      if (mobile && !viaInvite)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(
+                Icons.info_outline_rounded,
+                size: 18,
+                color: KoottuColors.green,
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  tr(c, 'linkPhoneHint'),
+                  style: entryBody.copyWith(fontSize: 13),
+                ),
+              ),
+            ],
+          ),
         ),
-    ]);
-    // Keep each field's accessible hit target separate from the surrounding
-    // instructions and buttons, including when the web keyboard opens.
-    return PageFrame(
-      roleKeys[widget.role] ?? 'signIn',
-      Semantics(container: true, explicitChildNodes: true, child: form),
-      color: roleColors[widget.role] ?? KoottuColors.green,
+    ], gap: 14);
+    return EntryLayout(
+      header: EntryHeader(
+        language: const LanguageMenu(),
+        onBack: () => c.canPop() ? c.pop() : c.go('/welcome'),
+      ),
+      introduction: StackList([
+        const EntryBanner('backwaters', aspect: 2.85),
+        if (roleKeys.containsKey(widget.role))
+          RoleIdentity(role: widget.role, title: tr(c, roleKeys[widget.role]!)),
+      ], gap: 18),
+      isSignIn: true,
+      actions: Semantics(
+        container: true,
+        explicitChildNodes: true,
+        child: form,
+      ),
     );
   }
 }

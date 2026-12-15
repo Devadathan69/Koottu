@@ -86,10 +86,7 @@ class ActionButton extends StatelessWidget {
     onPressed: onTap,
     style: FilledButton.styleFrom(backgroundColor: color),
     icon: Icon(icon, size: 20),
-    label: Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Text(tr(c, label), textAlign: TextAlign.center),
-    ),
+    label: Text(tr(c, label), textAlign: TextAlign.center),
   );
 }
 
@@ -114,57 +111,113 @@ class Notice extends StatelessWidget {
   );
 }
 
+class DashboardGreeting extends StatelessWidget {
+  final String name, detail;
+  const DashboardGreeting(this.name, this.detail, {super.key});
+
+  @override
+  Widget build(BuildContext c) => ClipRRect(
+    borderRadius: BorderRadius.circular(20),
+    child: Stack(
+      children: [
+        Positioned.fill(
+          child: Image.asset(
+            'assets/backwaters.webp',
+            fit: BoxFit.cover,
+            alignment: Alignment.centerRight,
+            excludeFromSemantics: true,
+            errorBuilder: (_, _, _) =>
+                const ColoredBox(color: KoottuColors.word),
+          ),
+        ),
+        Container(
+          width: double.infinity,
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [
+                Color(0xff104d3b),
+                Color(0xf411533f),
+                Color(0xc5134936),
+                Color(0x12113b2e),
+              ],
+              stops: [0, .36, .68, 1],
+            ),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 23, 20, 23),
+          child: FractionallySizedBox(
+            alignment: Alignment.centerLeft,
+            widthFactor: .76,
+            child: StackList([
+              Text(
+                '${tr(c, "hello")}, $name',
+                style: Theme.of(c).textTheme.titleLarge!.copyWith(
+                  color: Colors.white,
+                  fontSize: 22,
+                ),
+              ),
+              Text(
+                detail,
+                style: const TextStyle(fontSize: 14, color: Colors.white),
+              ),
+            ], gap: 6),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 class Tile extends StatelessWidget {
-  final String label, desc;
+  final String label;
   final IconData icon;
   final Color surface, ink;
   final VoidCallback tap;
+
   const Tile(
     this.label,
-    this.desc,
     this.icon,
     this.surface,
     this.ink,
     this.tap, {
     super.key,
   });
+
   @override
   Widget build(BuildContext c) => Material(
-    color: surface,
+    color: KoottuColors.paper,
     shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(16),
-      side: BorderSide(color: ink.withValues(alpha: .16)),
+      borderRadius: BorderRadius.circular(18),
+      side: const BorderSide(color: KoottuColors.line),
     ),
     child: InkWell(
       onTap: tap,
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(18),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 15),
+        padding: const EdgeInsets.all(14),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 50,
-              height: 50,
-              decoration: BoxDecoration(
-                color: ink.withValues(alpha: .11),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icon, size: 27, color: ink),
+            Row(
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: surface,
+                    borderRadius: BorderRadius.circular(13),
+                  ),
+                  child: Icon(icon, size: 25, color: ink),
+                ),
+                const Spacer(),
+                const Icon(
+                  Icons.arrow_forward_ios_rounded,
+                  size: 14,
+                  color: KoottuColors.muted,
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              tr(c, label),
-              textAlign: TextAlign.center,
-              style: Theme.of(c).textTheme.titleMedium,
-            ),
-            if (desc.isNotEmpty) ...[
-              const SizedBox(height: 3),
-              Text(
-                tr(c, desc),
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 14),
-              ),
-            ],
+            const SizedBox(height: 10),
+            Text(tr(c, label), style: Theme.of(c).textTheme.titleMedium),
           ],
         ),
       ),
@@ -407,11 +460,11 @@ class PageFrame extends ConsumerWidget {
         backgroundColor: KoottuColors.paper,
         foregroundColor: KoottuColors.word,
         bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(3),
-          child: Container(color: color, height: 3),
+          preferredSize: const Size.fromHeight(1),
+          child: const Divider(height: 1),
         ),
         leading: IconButton(
-          tooltip: tr(c, 'back'),
+          tooltip: tr(c, nav ? 'settings' : 'back'),
           color: color,
           icon: Icon(nav ? Icons.menu : Icons.arrow_back),
           onPressed: () {

@@ -1,18 +1,18 @@
 import 'package:flutter/material.dart';
 
 class KoottuColors {
-  static const green = Color(0xff176447),
-      word = Color(0xff21452b),
+  static const green = Color(0xff106048),
+      word = Color(0xff153c30),
       plum = Color(0xff587537),
       voice = Color(0xff23704d),
       blue = Color(0xff2d7c7c),
       amber = Color(0xffa47919),
-      cream = Color(0xfffffbf4),
+      cream = Color(0xfffcfaf4),
       paper = Color(0xffffffff),
-      line = Color(0xffe3e8dd),
-      outline = Color(0xff839188),
-      text = Color(0xff24312a),
-      muted = Color(0xff657066),
+      line = Color(0xffdfe5dc),
+      outline = Color(0xff85968d),
+      text = Color(0xff1c3028),
+      muted = Color(0xff55665f),
       leaf = Color(0xffedf5e6),
       lavender = Color(0xffeef6eb),
       sky = Color(0xffe5f3ef),
@@ -21,15 +21,28 @@ class KoottuColors {
       error = Color(0xffb42318);
 }
 
+const _fallbackFonts = [
+  'Noto Sans Malayalam',
+  'Noto Sans Devanagari',
+  'Nirmala UI',
+  'Roboto',
+];
+
+// A ButtonStyle supplies its own DefaultTextStyle on web. Carry the bundled
+// scripts into it even when platform fonts and network fallbacks are absent.
+const _buttonText = TextStyle(
+  fontFamily: 'Noto Sans',
+  fontFamilyFallback: _fallbackFonts,
+  fontSize: 15,
+  height: 1.35,
+  fontWeight: FontWeight.w700,
+);
+
 ThemeData theme() => ThemeData(
   useMaterial3: true,
+  visualDensity: VisualDensity.standard,
   fontFamily: 'Noto Sans',
-  fontFamilyFallback: const [
-    'Noto Sans Malayalam',
-    'Noto Sans Devanagari',
-    'Nirmala UI',
-    'Roboto',
-  ],
+  fontFamilyFallback: _fallbackFonts,
   scaffoldBackgroundColor: KoottuColors.cream,
   colorScheme:
       ColorScheme.fromSeed(
@@ -51,16 +64,24 @@ ThemeData theme() => ThemeData(
     surfaceTintColor: Colors.transparent,
     elevation: 0,
     centerTitle: false,
-    toolbarHeight: 64,
+    toolbarHeight: 60,
     titleTextStyle: TextStyle(
       color: KoottuColors.word,
       fontFamily: 'Noto Sans',
+      fontFamilyFallback: _fallbackFonts,
       fontSize: 19,
       fontWeight: FontWeight.w800,
     ),
   ),
   inputDecorationTheme: InputDecorationTheme(
     filled: true,
+    hintStyle: const TextStyle(color: KoottuColors.muted, fontSize: 15),
+    labelStyle: const TextStyle(color: KoottuColors.muted),
+    floatingLabelStyle: const TextStyle(
+      color: KoottuColors.green,
+      fontWeight: FontWeight.w600,
+    ),
+    errorMaxLines: 4,
     fillColor: KoottuColors.paper,
     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
     border: OutlineInputBorder(
@@ -78,19 +99,20 @@ ThemeData theme() => ThemeData(
   ),
   filledButtonTheme: FilledButtonThemeData(
     style: FilledButton.styleFrom(
-      minimumSize: const Size(48, 50),
+      minimumSize: const Size(48, 52),
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      textStyle: const TextStyle(fontWeight: FontWeight.w700),
+      textStyle: _buttonText,
     ),
   ),
   outlinedButtonTheme: OutlinedButtonThemeData(
     style: OutlinedButton.styleFrom(
       minimumSize: const Size(48, 48),
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
-      side: const BorderSide(color: KoottuColors.outline),
+      backgroundColor: KoottuColors.paper,
+      side: const BorderSide(color: Color(0xffadbfb4)),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      textStyle: const TextStyle(fontWeight: FontWeight.w700),
+      textStyle: _buttonText,
     ),
   ),
   dividerTheme: const DividerThemeData(color: KoottuColors.line, space: 24),

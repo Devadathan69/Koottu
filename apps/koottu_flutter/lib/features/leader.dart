@@ -1,13 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../core/language.dart';
-import '../core/phone.dart';
 import '../core/session.dart';
 import '../core/theme.dart';
 import '../shared/forms.dart';
 import '../shared/ui.dart';
+import 'member_invitation.dart';
 
 class Leader extends ConsumerStatefulWidget {
   final String tab;
@@ -131,105 +130,113 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
   }
 
   Future<void> inviteMember(Json group) async {
-    final c = context;
+    if (ModalRoute.of(context)?.isCurrent != true) return;
     final generation = api.generation;
-    final phoneEnabled = api.phoneEnabled;
-    final invitation = await edit(c, 'invite', [
-      Input(
-        'delivery',
-        'inviteMethod',
-        initial: 'email',
-        choices: {
-          'email': tr(c, 'inviteViaEmail'),
-          'whatsapp': tr(c, 'inviteViaWhatsApp'),
-        },
-      ),
-      Input(
-        'email',
-        phoneEnabled ? 'verifiedContact' : 'email',
-        kind: phoneEnabled ? 'text' : 'email',
-        maxLength: 254,
-      ),
-      Input(
-        'role',
-        'role',
-        initial: 'member',
-        choices: {
-          for (final role in ['member', 'operator', 'leader'])
-            role: tr(c, role),
-        },
-      ),
-    ], submit: 'createInvitation');
-    if (invitation == null || !c.mounted || generation != api.generation) {
+    final owner = api.person;
+    final emailStatus = await showMemberInvitation(context, api, group);
+    if (!mounted ||
+        generation != api.generation ||
+        api.token == null ||
+        api.role != 'leader' ||
+        api.person != owner ||
+        api.me?['group']?['id'] != group['id']) {
       return;
     }
-    final recipient = invitation['email'] as String;
-    if (phoneEnabled && !recipient.contains('@')) {
-      if (invitation['delivery'] != 'whatsapp') {
-        throw const ApiIssue('invite_email_required', 422);
-      }
-      invitation['email'] = normalizeMobile(recipient);
-    }
-
-    final result = await api.request(
-      'POST',
-      '/groups/${group['id']}/invites',
-      body: invitation,
-    );
-    if (!c.mounted) return;
-    if (invitation['delivery'] == 'email') {
-      ScaffoldMessenger.of(c).showSnackBar(
-        SnackBar(
-          content: Text(tr(c, 'invite_email_${result['email_status']}')),
-        ),
+    if (emailStatus != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(tr(context, 'invite_email_$emailStatus'))),
       );
-      return;
     }
+    setState(() => epoch++);
+  }
 
-    final contact = invitation['email'] as String;
-    final text = tr(
-      c,
-      'whatsAppInvitation',
-    ).replaceFirst('{group}', group['name']);
-    final message = '$text\n\n${result['url']}';
-    final target = Uri.https(
-      'wa.me',
-      !contact.contains('@') ? '/${contact.substring(1)}' : '/',
-      {'text': message},
-    );
-    await showDialog<void>(
-      context: c,
-      builder: (dialog) => AlertDialog(
-        title: Text(tr(dialog, 'inviteViaWhatsApp')),
-        content: SingleChildScrollView(child: SelectableText(message)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialog),
-            child: Text(tr(dialog, 'done')),
+  Widget memberRow(Json member) {
+    final c = context;
+    final role = member['role'];
+    final name = (member['name'] as String).trim();
+    final canOpen = role == 'member';
+    final canRemove = member['id'] != api.person;
+    final generation = api.generation;
+    return Row(
+      children: [
+        Expanded(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: canOpen
+                ? () => c.push('/leader/team/${member['id']}')
+                : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    backgroundColor: KoottuColors.sky,
+                    foregroundColor: KoottuColors.green,
+                    child: name.isEmpty
+                        ? const Icon(Icons.person_outline)
+                        : ExcludeSemantics(
+                            child: Text(
+                              name.characters.first.toUpperCase(),
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(name, style: Theme.of(c).textTheme.titleMedium),
+                        Text(
+                          tr(c, role),
+                          style: const TextStyle(
+                            color: KoottuColors.muted,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (canOpen)
+                    Icon(
+                      Icons.chevron_right,
+                      semanticLabel: tr(c, 'workProfile'),
+                    ),
+                ],
+              ),
+            ),
           ),
-          FilledButton.icon(
-            onPressed: () async {
-              try {
-                if (await launchUrl(
-                  target,
-                  mode: LaunchMode.externalApplication,
-                )) {
-                  return;
-                }
-              } catch (_) {
-                // The invitation can still be copied from the dialog.
+        ),
+        if (canRemove)
+          PopupMenuButton<String>(
+            enabled: !busy,
+            onSelected: (_) => act(() async {
+              if (api.generation != generation ||
+                  !await confirmDialog(c, 'removeMember', name) ||
+                  !mounted ||
+                  api.generation != generation) {
+                return;
               }
-              if (c.mounted) {
-                ScaffoldMessenger.of(c).showSnackBar(
-                  SnackBar(content: Text(tr(c, 'whatsAppInviteUnavailable'))),
-                );
-              }
-            },
-            icon: const Icon(Icons.chat_outlined),
-            label: Text(tr(dialog, 'openWhatsApp')),
+              await api.request(
+                'POST',
+                '/memberships/${member['id']}/status',
+                body: {'status': 'remove'},
+              );
+            }),
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'remove',
+                child: Text(
+                  tr(c, 'removeMember'),
+                  style: const TextStyle(color: KoottuColors.error),
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
+      ],
     );
   }
 
@@ -315,31 +322,27 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
     final tiles = PairGrid([
       Tile(
         'newOrder',
-        '',
-        Icons.add_circle_outline,
-        KoottuColors.lavender,
-        KoottuColors.voice,
+        Icons.add_rounded,
+        KoottuColors.green,
+        Colors.white,
         () => c.push('/orders/new'),
       ),
       Tile(
         'allocate',
-        '',
-        Icons.groups_2_outlined,
-        KoottuColors.peach,
-        KoottuColors.plum,
+        Icons.groups_rounded,
+        const Color(0xfff1e9f8),
+        const Color(0xff79528c),
         () => c.push('/leader/orders?focus=plan'),
       ),
       Tile(
         'track',
-        '',
         Icons.stacked_line_chart,
-        KoottuColors.lavender,
-        KoottuColors.voice,
+        const Color(0xffe4f1fa),
+        const Color(0xff216699),
         () => c.push('/leader/orders?focus=production'),
       ),
       Tile(
         'payments',
-        '',
         Icons.account_balance_wallet_outlined,
         KoottuColors.honey,
         KoottuColors.amber,
@@ -354,33 +357,25 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
       final otherTasks = tasks.where(
         (t) => requests.isEmpty || t['kind'] != 'join_requested',
       );
-      final prompt = Panel(
-        Row(
-          children: [
-            const Icon(
-              Icons.wb_sunny_outlined,
-              size: 36,
-              color: KoottuColors.amber,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: StackList([
-                Text(
-                  '${tr(c, "hello")}, ${api.me?['profile']['name']}',
-                  style: Theme.of(c).textTheme.titleLarge,
-                ),
-                Text(
-                  '${data['active_count'] ?? orders.length} ${tr(c, "activeOrders")} · ${inbox['active_count'] ?? tasks.length} ${tr(c, "pendingActions")}',
-                ),
-              ], gap: 3),
-            ),
-          ],
-        ),
-        color: KoottuColors.honey,
+      final prompt = DashboardGreeting(
+        api.me?['profile']['name'] ?? '',
+        '${data['active_count'] ?? orders.length} ${tr(c, "activeOrders")} · ${inbox['active_count'] ?? tasks.length} ${tr(c, "pendingActions")}',
       );
       final blocks = StackList([
         heading(c, 'activeOrders'),
-        if (orders.isEmpty) Notice(tr(c, 'emptyOrders')),
+        if (orders.isEmpty)
+          Panel(
+            Row(
+              children: [
+                const Icon(
+                  Icons.inventory_2_outlined,
+                  color: KoottuColors.green,
+                ),
+                const SizedBox(width: 12),
+                Expanded(child: Text(tr(c, 'emptyOrders'))),
+              ],
+            ),
+          ),
         for (final o in orders.take(2)) orderCard(o),
         if (otherTasks.isNotEmpty)
           InkWell(
@@ -443,80 +438,98 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
       content = Load(
         '/team',
         (data) => StackList([
-          heading(c, 'team'),
           ...feedback,
           ...joinRequests(data),
-          for (final m in data['items'])
-            Panel(
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const CircleAvatar(
-                  backgroundColor: KoottuColors.leaf,
-                  child: Icon(Icons.person_outline, color: KoottuColors.green),
-                ),
-                title: Text(m['name']),
-                subtitle: Text(tr(c, m['role'])),
-                trailing: m['role'] == 'member'
-                    ? Icon(
-                        Icons.chevron_right,
-                        semanticLabel: tr(c, 'workProfile'),
-                      )
-                    : null,
-                onTap: m['role'] == 'member'
-                    ? () => c.push('/leader/team/${m['id']}')
-                    : null,
-              ),
-            ),
-          for (final invite in data['invites'] as List? ?? [])
-            Panel(
-              StackList([
-                subheading(c, 'pendingInvitation'),
-                Text(invite['email']),
-                Text(
-                  [
-                    tr(c, invite['role']),
-                    if (invite['email_status'] != null)
-                      tr(c, 'invite_email_${invite['email_status']}'),
-                  ].join(' · '),
-                ),
-                TextButton(
-                  onPressed: busy
-                      ? null
-                      : () => act(() async {
-                          await api.request(
-                            'POST',
-                            '/invites/${invite['id']}/revoke',
-                            body: {},
-                          );
-                        }),
-                  child: Text(tr(c, 'revoke')),
-                ),
-              ], gap: 4),
-            ),
-          for (final member in data['items'])
-            if (member['id'] != api.person)
-              TextButton(
-                onPressed: () => act(() async {
-                  if (!await confirmDialog(c, 'removeMember', member['name'])) {
-                    return;
-                  }
-                  await api.request(
-                    'POST',
-                    '/memberships/${member['id']}/status',
-                    body: {'status': 'remove'},
-                  );
-                }),
-                child: Text('${tr(c, "removeMember")} · ${member["name"]}'),
-              ),
           ActionButton(
             'invite',
             Icons.person_add_outlined,
-            busy || g == null ? null : () => act(() => inviteMember(g)),
+            busy || g == null ? null : () => inviteMember(g),
           ),
-          ActionButton(
-            'policy',
-            Icons.rule,
-            () => act(() async {
+          const SizedBox(height: 1),
+          Row(
+            children: [
+              Expanded(child: heading(c, 'teamMembers')),
+              Text(
+                '${data['items'].length}',
+                style: Theme.of(
+                  c,
+                ).textTheme.titleMedium?.copyWith(color: KoottuColors.green),
+              ),
+            ],
+          ),
+          Panel(
+            Column(
+              children: [
+                for (final (index, member) in List<Json>.from(
+                  data['items'],
+                ).indexed) ...[
+                  if (index > 0) const Divider(height: 1),
+                  memberRow(member),
+                ],
+              ],
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+          ),
+          for (final invite in data['invites'] as List? ?? [])
+            Panel(
+              StackList([
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.schedule_rounded,
+                      color: KoottuColors.amber,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(child: subheading(c, 'pendingInvitation')),
+                  ],
+                ),
+                Text(invite['email'], style: Theme.of(c).textTheme.bodyLarge),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 10,
+                  children: [
+                    Text(
+                      [
+                        tr(c, invite['role']),
+                        if (invite['email_status'] != null)
+                          tr(c, 'invite_email_${invite['email_status']}'),
+                      ].join(' · '),
+                      style: const TextStyle(color: KoottuColors.muted),
+                    ),
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => act(() async {
+                              final generation = api.generation;
+                              if (!await confirmDialog(
+                                    c,
+                                    'revoke',
+                                    invite['email'],
+                                  ) ||
+                                  !mounted ||
+                                  generation != api.generation) {
+                                return;
+                              }
+                              await api.request(
+                                'POST',
+                                '/invites/${invite['id']}/revoke',
+                                body: {},
+                              );
+                            }),
+                      child: Text(tr(c, 'revoke')),
+                    ),
+                  ],
+                ),
+              ], gap: 5),
+              color: const Color(0xfffff7e5),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+            ),
+          OutlinedButton.icon(
+            label: Text(tr(c, 'policy'), textAlign: TextAlign.center),
+            icon: const Icon(Icons.rule),
+            onPressed: () => act(() async {
               final f = await edit(c, 'policy', [
                 Input(
                   'kind',

@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import '../shared/mobile_input.dart';
 
 import '../core/language.dart';
 import '../core/phone.dart';
@@ -120,24 +120,7 @@ class _MobileChallengeState extends State<MobileChallenge> with ApiActions {
           key: const ValueKey('mobile-input'),
           controller: mobile,
           keyboardType: TextInputType.phone,
-          inputFormatters: [
-            TextInputFormatter.withFunction((old, value) {
-              // The country code is always visible. Strip it from complete
-              // pasted or autofilled Indian numbers, never truncate bad input.
-              if (!value.composing.isCollapsed || value.text.length <= 10) {
-                return value;
-              }
-              try {
-                final local = normalizeMobile(value.text).substring(3);
-                return TextEditingValue(
-                  text: local,
-                  selection: TextSelection.collapsed(offset: local.length),
-                );
-              } on ApiIssue {
-                return value;
-              }
-            }),
-          ],
+          inputFormatters: const [IndianMobileFormatter()],
           autofillHints: const [AutofillHints.telephoneNumberNational],
           textInputAction: TextInputAction.done,
           autocorrect: false,
@@ -148,27 +131,7 @@ class _MobileChallengeState extends State<MobileChallenge> with ApiActions {
             labelText: tr(c, 'mobileNumber'),
             floatingLabelBehavior: FloatingLabelBehavior.always,
             hintText: tr(c, 'mobileDigits'),
-            prefixIcon: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 12),
-              child: Center(
-                widthFactor: 1,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    border: Border(right: BorderSide(color: KoottuColors.line)),
-                  ),
-                  child: Padding(
-                    padding: EdgeInsets.only(right: 12),
-                    child: Text(
-                      '+91',
-                      style: TextStyle(
-                        color: KoottuColors.word,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+            prefixIcon: const MobilePrefix(),
           ),
         )
       else ...[

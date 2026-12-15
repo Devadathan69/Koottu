@@ -126,11 +126,8 @@ void main() {
       await tester.tap(find.text('Invite a member'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
-      if (channel == 'whatsapp') {
-        await tester.tap(find.byType(DropdownButtonFormField<String>).first);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 350));
-        await tester.tap(find.text('WhatsApp').last);
+      if (channel == 'email') {
+        await tester.tap(find.text('Email'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
       }

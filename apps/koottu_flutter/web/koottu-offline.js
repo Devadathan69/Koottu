@@ -5,7 +5,7 @@ const staticFiles = [
   './', 'index.html', 'flutter_bootstrap.js', 'main.dart.js', 'device_voice.js',
   'manifest.json', 'drift_worker.js', 'sqlite3.wasm',
   'assets/FontManifest.json', 'assets/AssetManifest.bin.json', 'assets/fonts/MaterialIcons-Regular.otf',
-  'assets/assets/mark.webp',
+  'assets/assets/mark.webp', 'assets/assets/community.webp', 'assets/assets/backwaters.webp',
   ...['welcome','assisted','bag','landscape'].map(name => 'assets/assets/'+name+'_v2.png'),
   ...['NotoSans-Regular','NotoSans-Bold','NotoSansMalayalam','NotoSansDevanagari'].map(name => 'assets/assets/fonts/'+name+'.ttf'),
   ...['en','ml','hi'].map(code => 'assets/lib/l10n/app_'+code+'.arb'),
@@ -13,7 +13,9 @@ const staticFiles = [
 ];
 async function installShell() {
   const cache = await caches.open(cacheName);
-  const files = staticFiles.map(file => new URL(file, scopeUrl));
+  // Revalidate reused URLs, including locales and the tree-shaken icon
+  // font. Unchanged large assets can still use a conditional response.
+  const files = staticFiles.map(file => new Request(new URL(file, scopeUrl), {cache: 'no-cache'}));
   try {
     await cache.addAll(files);
   } catch (error) {
@@ -39,13 +41,16 @@ self.addEventListener('fetch', event => {
     const cache = await caches.open(cacheName);
     const key = new URL(file || 'index.html', scopeUrl).href;
     const cached = await cache.match(key);
-    const refresh = ['', 'index.html', 'flutter_bootstrap.js', 'main.dart.js'].includes(file);
+    // Only the entry pages and bootstrap discover a new version online.
+    // Keep main.dart.js, its fonts and dictionaries from one installation.
+    const refresh = ['', 'index.html', 'flutter_bootstrap.js'].includes(file);
     if (cached && !refresh) return cached;
     let response;
     try { response = await fetch(request, refresh ? { cache: 'no-cache' } : undefined); }
     catch (error) { if (cached) return cached; throw error; }
     if (!response.ok && cached) return cached;
-    if (response.ok) await cache.put(key, response.clone());
+    // An interrupted upgrade must also retain the old offline bootstrap.
+    if (response.ok && !refresh) await cache.put(key, response.clone());
     return response;
   })());
 });
