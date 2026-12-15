@@ -1,7 +1,7 @@
 name: koottu
 description: Voice-first production operations for self-help groups.
 publish_to: none
-version: 0.1.0+1
+version: 0.1.1+9
 environment:
   sdk: '>=3.11.0 <4.0.0'
 dependencies:

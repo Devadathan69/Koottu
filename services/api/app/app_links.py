@@ -5,18 +5,27 @@ import re
 from urllib.parse import urlsplit
 
 
-_STAGING_HOST = "koottu-staging.devadathan.cv"
+_STAGING_HOSTS = frozenset({"koottu.devadathan.cv", "koottu-staging.devadathan.cv"})
 # Public SHA-256 digest of the pilot APK's signing certificate. A production
 # host must opt in to its own certificate, even if it uses the same package.
 _STAGING_CERT_SHA256 = "55FF802AEDF5FE45EC739825608CD022AAB7A12DAFB3E03E04DEE4F891280ED8"
 
 
 def android_associations(config, host):
-    """Only the configured HTTPS portal can associate this app with its domain."""
+    """Allow the HTTPS portal and its explicitly enabled staging alias."""
     portal = urlsplit(config.portal)
-    if config.mode == "demo" or not host or portal.scheme != "https" or portal.hostname != host:
+    if config.mode == "demo" or not host or portal.scheme != "https":
         return []
-    default = _STAGING_CERT_SHA256 if config.mode == "staging" and host == _STAGING_HOST else ""
+    pilot = (
+        config.mode == "staging"
+        and portal.hostname in _STAGING_HOSTS
+        and host in _STAGING_HOSTS
+    )
+    # Keep existing Android installs verified during the hostname migration.
+    # An arbitrary CORS origin must never be able to claim an app link.
+    if host != portal.hostname and not (pilot and f"https://{host}" in config.allowed_origins):
+        return []
+    default = _STAGING_CERT_SHA256 if pilot else ""
     certificates = os.getenv("KOOTTU_ANDROID_CERT_SHA256", default)
     fingerprints = []
     for value in certificates.split(","):

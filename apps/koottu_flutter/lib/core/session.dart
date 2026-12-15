@@ -9,6 +9,7 @@ import 'package:koottu_io/koottu_io.dart' as io;
 import 'package:uuid/uuid.dart';
 import 'api_issue.dart';
 import 'phone.dart';
+import 'pilot_origin.dart';
 
 export 'api_issue.dart';
 
@@ -92,11 +93,17 @@ class Session extends ChangeNotifier {
     if (authKey.isEmpty || Uri.tryParse(authUrl)?.scheme != 'https') {
       throw const ApiIssue('live_auth_not_configured', 503);
     }
-    final res = await io.send(method, '$authUrl/auth/v1/$path', {
-      'apikey': authKey,
-      'Content-Type': 'application/json',
-      if (bearer != null) 'Authorization': 'Bearer $bearer',
-    }, json: method == 'GET' ? null : body);
+    final res = await io.send(
+      method,
+      '$authUrl/auth/v1/$path',
+      {
+        'apikey': authKey,
+        'Content-Type': 'application/json',
+        if (bearer != null) 'Authorization': 'Bearer $bearer',
+      },
+      json: method == 'GET' ? null : body,
+      followRedirects: !_api.enabled,
+    );
     if (res.$1 < 200 || res.$1 >= 300) {
       throw ApiIssue(
         res.$2['error_code']?.toString() ?? 'auth_request_failed',
@@ -292,6 +299,7 @@ class Session extends ChangeNotifier {
       '$auth/auth/v1/token?grant_type=refresh_token',
       {'apikey': key, 'Content-Type': 'application/json'},
       json: {'refresh_token': refresh},
+      followRedirects: !_api.enabled,
     );
     if (original != token) return false;
     if ([400, 401, 403].contains(result.$1)) return false;
@@ -310,8 +318,15 @@ class Session extends ChangeNotifier {
   final vault = const FlutterSecureStorage();
   String get role => me?['role'] ?? '';
   String get person => me?['profile']?['id'] ?? '';
+  final _api = PilotOrigin(
+    const String.fromEnvironment('API_BASE_URL'),
+    nativeAndroid:
+        !kIsWeb &&
+        !developerDemo &&
+        defaultTargetPlatform == TargetPlatform.android,
+  );
   String get base {
-    const value = String.fromEnvironment('API_BASE_URL');
+    final value = _api.value;
     if (value.isNotEmpty &&
         (developerDemo || Uri.tryParse(value)?.scheme == 'https')) {
       return value;
@@ -330,6 +345,7 @@ class Session extends ChangeNotifier {
   Future<void> start() async {
     startupError = null;
     try {
+      final originReady = _api.ready;
       language = await io.readLocal('language') ?? 'en';
       simpleMode = await syncStore.read('simpleMode') == 'true';
       // The identity and selected group must come from the same account and
@@ -344,6 +360,7 @@ class Session extends ChangeNotifier {
         authUrl = saved['url'];
         authKey = saved['key'];
       }
+      await originReady;
       if (token != null) {
         final cached = await syncStore.read('identity');
         if (cached != null) {
@@ -506,7 +523,15 @@ class Session extends ChangeNotifier {
     var code = input.trim();
     if (code.contains('://')) {
       final origin = Uri.parse(base).origin;
-      for (final prefix in ['$origin/join#/invite/', '$origin/#/invite/']) {
+      // Both addresses refer to the same pilot. Other deployments must never
+      // submit a pasted pilot invitation to a different API.
+      final origins = pilotOrigins.contains(origin) ? pilotOrigins : {origin};
+      for (final prefix in [
+        for (final host in origins) ...[
+          '$host/join#/invite/',
+          '$host/#/invite/',
+        ],
+      ]) {
         if (code.startsWith(prefix)) {
           code = code.substring(prefix.length);
           break;
@@ -705,12 +730,18 @@ class Session extends ChangeNotifier {
       if (method != 'GET') 'Idempotency-Key': key ?? uuid.v4(),
     };
     try {
+      if (_api.enabled) {
+        await _api.ready;
+        _checkSession(epoch);
+      }
+      final url = '$base/v1$path';
       var res = await io.send(
         method,
-        '$base/v1$path',
+        url,
         headers,
         json: body,
         bytes: bytes,
+        followRedirects: !_api.enabled,
       );
       if (epoch != generation) throw const ApiIssue('session_changed', 409);
       if (res.$1 == 401 && renewSession && bearer != null) {
@@ -720,10 +751,11 @@ class Session extends ChangeNotifier {
           headers['Authorization'] = 'Bearer $token';
           res = await io.send(
             method,
-            '$base/v1$path',
+            url,
             headers,
             json: body,
             bytes: bytes,
+            followRedirects: !_api.enabled,
           );
         }
         if (epoch != generation) throw const ApiIssue('session_changed', 409);

@@ -47,7 +47,7 @@ def create_app(settings=None):
     app.state.task_preview_limit = SuggestionRateLimit()
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[x.strip() for x in config.origins.split(",")],
+        allow_origins=config.allowed_origins,
         allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
         allow_headers=[
             "Authorization",

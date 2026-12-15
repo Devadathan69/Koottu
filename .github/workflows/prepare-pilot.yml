@@ -19,12 +19,13 @@ jobs:
         with: {flutter-version: '3.44.2', channel: stable, cache: true}
       - name: Compile staging APK without native push or signing credentials
         env:
-          API_BASE_URL: https://koottu-staging.devadathan.cv
+          API_BASE_URL: https://koottu.devadathan.cv
           KOOTTU_PREPARE_FOR_LOCAL_SIGNING: 'true'
         run: |
           set -euo pipefail
           flutter pub get --enforce-lockfile
-          flutter build apk --release --no-pub --build-number="${GITHUB_RUN_NUMBER}" \
+          # Both signing workflows use the version and build number in pubspec.yaml.
+          flutter build apk --release --no-pub \
             --dart-define="API_BASE_URL=$API_BASE_URL"
           mkdir -p build/pilot
           cp build/app/outputs/flutter-apk/app-release.apk build/pilot/unsigned.apk

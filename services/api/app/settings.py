@@ -28,6 +28,10 @@ class Settings:
     lease_seconds: int = 45
     media_dir: str = ".koottu/media"
 
+    @property
+    def allowed_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.origins.split(",")]
+
     @classmethod
     def load(cls):
         mode = os.getenv("KOOTTU_ENV", "production")

@@ -16,7 +16,7 @@ const _path = '/invite/$_code';
 const _contact = '+919876543210';
 
 class _InviteSession extends Session {
-  _InviteSession() {
+  _InviteSession([this.base = 'https://fixture.invalid']) {
     ready = true;
     phoneEnabled = true;
     token = 'test-session';
@@ -27,7 +27,7 @@ class _InviteSession extends Session {
   }
 
   @override
-  String get base => 'https://fixture.invalid';
+  final String base;
 
   final preview = <String, dynamic>{
     'channel': 'email',
@@ -139,6 +139,41 @@ Future<void> _tap(WidgetTester t, String label) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Both pilot addresses accept each other’s invitation formats only', () {
+    const pilot = [
+      'https://koottu.devadathan.cv',
+      'https://koottu-staging.devadathan.cv',
+    ];
+    final custom = _InviteSession();
+    final invalid = throwsA(
+      isA<ApiIssue>().having((e) => e.code, 'code', 'invite_invalid'),
+    );
+    for (final base in pilot) {
+      final session = _InviteSession(base);
+      expect(session.invitationCode(_code), _code);
+      for (final path in ['/join#$_path', '/#$_path']) {
+        for (final host in pilot) {
+          expect(session.invitationCode('$host$path'), _code);
+          expect(() => custom.invitationCode('$host$path'), invalid);
+          expect(() => session.invitationCode('$host.invalid$path'), invalid);
+          expect(
+            () => session.invitationCode('$host@wrong.invalid$path'),
+            invalid,
+          );
+          expect(() => session.invitationCode('$host:123$path'), invalid);
+          expect(
+            () => session.invitationCode('$host$path?next=/buyer'),
+            invalid,
+          );
+          final insecure = host.replaceFirst('https:', 'http:');
+          expect(() => session.invitationCode('$insecure$path'), invalid);
+        }
+        expect(custom.invitationCode('${custom.base}$path'), _code);
+        expect(() => session.invitationCode('${custom.base}$path'), invalid);
+      }
+    }
+  });
 
   testWidgets('Logged-out links wait for authentication before previewing', (
     t,

@@ -32,6 +32,21 @@ def pending(leader, group):
     return team
 
 
+def test_new_invites_use_the_new_portal_without_invalidating_saved_links(invitation_group):
+    web, leader, member, contact, _, group = invitation_group
+    settings = web.app.state.settings
+    settings.portal = "https://koottu-staging.devadathan.cv"
+    old = invite(leader, group, contact)
+    assert old["url"] == f"{settings.portal}/join#/invite/{old['invite']}"
+
+    settings.portal = "https://koottu.devadathan.cv"
+    web.base_url = "https://koottu-staging.devadathan.cv"
+    new = invite(leader, group, "another@test.invalid")
+    assert new["url"] == f"{settings.portal}/join#/invite/{new['invite']}"
+    accepted = member("POST", "/invites/respond", {"token": old["invite"], "decision": "accept"})
+    assert accepted["group_id"] == group
+
+
 def test_email_invite_opened_after_phone_login_needs_explicit_review(invitation_group, field):
     web, leader, original, invited, outsider, group = invitation_group
     _, new = field

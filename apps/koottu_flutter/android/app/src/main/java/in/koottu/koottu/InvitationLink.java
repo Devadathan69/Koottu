@@ -11,10 +11,14 @@ final class InvitationLink {
 
     private InvitationLink() {}
 
-    static String route(String host, String url) {
-        String origin = "https://" + host;
-        if (url == null || !url.startsWith(origin)) return null;
-        Matcher match = INVITE.matcher(url.substring(origin.length()));
-        return match.matches() ? match.group(1) : null;
+    static String route(String url, String... hosts) {
+        if (url == null) return null;
+        for (String host : hosts) {
+            String origin = "https://" + host;
+            if (!url.startsWith(origin + "/")) continue;
+            Matcher match = INVITE.matcher(url.substring(origin.length()));
+            return match.matches() ? match.group(1) : null;
+        }
+        return null;
     }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'dart:typed_data';
@@ -15,12 +16,42 @@ final _dio = Dio(
   ),
 );
 
+// No session headers or redirects. Any HTTP response proves the server was
+// reached, including a maintenance response. Only transport errors or a
+// timeout allow the caller to choose another trusted address.
+Future<bool> reachable(String url) async {
+  final cancel = CancelToken();
+  try {
+    await _dio
+        .get<String>(
+          url,
+          cancelToken: cancel,
+          options: Options(
+            followRedirects: false,
+            responseType: ResponseType.plain,
+          ),
+        )
+        .timeout(const Duration(seconds: 2));
+    return true;
+  } on TimeoutException {
+    cancel.cancel();
+    return false;
+  } on DioException catch (e) {
+    return !const {
+      DioExceptionType.connectionError,
+      DioExceptionType.connectionTimeout,
+      DioExceptionType.receiveTimeout,
+    }.contains(e.type);
+  }
+}
+
 Future<(int, Map<String, dynamic>)> send(
   String method,
   String url,
   Map<String, String> headers, {
   Map<String, dynamic>? json,
   Uint8List? bytes,
+  bool followRedirects = true,
 }) async {
   final result = await _dio.request<String>(
     url,
@@ -28,9 +59,14 @@ Future<(int, Map<String, dynamic>)> send(
     options: Options(
       method: method,
       headers: headers,
+      followRedirects: followRedirects,
       responseType: ResponseType.plain,
     ),
   );
+  final status = result.statusCode ?? 503;
+  if (!followRedirects && status >= 300 && status < 400) {
+    return (502, {'code': 'request_failed'});
+  }
   final type = result.headers
       .value('content-type')
       ?.split(';')
@@ -47,7 +83,6 @@ Future<(int, Map<String, dynamic>)> send(
     );
   }
   final raw = result.data?.trim() ?? '';
-  final status = result.statusCode ?? 503;
   // A reverse proxy may return HTML or plain text for 429/5xx. Keep the
   // status so the queue backs off instead of treating the device as offline.
   try {

@@ -18,7 +18,11 @@ class MainActivity : FlutterActivity() {
 
     private fun invitation(source: Intent): String? {
         if (source.action != Intent.ACTION_VIEW) return null
-        return InvitationLink.route(getString(R.string.koottu_invite_host), source.dataString)
+        return InvitationLink.route(
+            source.dataString,
+            getString(R.string.koottu_invite_host),
+            getString(R.string.koottu_alternate_invite_host)
+        )
     }
 
     override fun getInitialRoute(): String = invitation(intent) ?: "/"

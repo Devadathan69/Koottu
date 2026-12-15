@@ -26,6 +26,9 @@ jobs:
           KOOTTU_ANDROID_KEY_PASSWORD: ${{ secrets.KOOTTU_ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          if [[ "${API_BASE_URL%/}" == "https://koottu-staging.devadathan.cv" ]]; then
+            export API_BASE_URL=https://koottu.devadathan.cv
+          fi
           umask 077
           trap 'rm -f "$KOOTTU_ANDROID_KEYSTORE"' EXIT
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$KOOTTU_ANDROID_KEYSTORE"
