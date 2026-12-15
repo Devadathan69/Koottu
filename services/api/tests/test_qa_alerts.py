@@ -50,6 +50,32 @@ def emit(db, jobs, kind, payload, *, owner=None, subject=None):
     return d.one(db, d.tasks, dedupe_key=f"{event}:{who}")["id"]
 
 
+def test_reminders_only_name_orders_visible_to_this_role_and_group(jobs):
+    from services.api.app.routers.identity import task_titles
+
+    j = jobs
+    with Session(j.engine) as db, db.begin():
+        foreign = d.insert(db, d.groups, name="Other team")
+        other = d.insert(db, d.orders, group_id=foreign, title="Other order", status="draft")
+        items = [{"order_id": oid, "kind": "assignment_proposed"} for oid in (j.order, other)]
+        c = SimpleNamespace(db=db, group=j.group, user=j.leader, role="leader")
+        assert task_titles(c, items) == {j.order: "Lunch"}
+        c.role, c.user = "member", j.member
+        assert task_titles(c, items) == {}
+        policy = d.insert(db, d.policies, group_id=j.group, revision=1,
+                          rule={"kind": "task"}, approved_by=j.leader)
+        d.update(db, d.orders, j.order, revision=1)
+        offer = d.insert(db, d.assignments, **j.scope, member_id=j.member, policy_id=policy,
+                         status="proposed", quantity=20, revision=1, rate_paise=100,
+                         operation="cook", due="2026-12-17")
+        assert task_titles(c, items) == {j.order: "Lunch"}
+        assert task_titles(c, [{"order_id": j.order, "kind": "daily_leader_digest"}]) == {}
+        d.update(db, d.assignments, offer, status="withdrawn")
+        assert task_titles(c, items) == {}
+        c.role = "operator"
+        assert task_titles(c, items) == {}
+
+
 def test_daily_reminders_roll_at_indian_midnight_and_never_accumulate(jobs):
     j = jobs
     with Session(j.engine) as db, db.begin():

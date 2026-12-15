@@ -72,6 +72,22 @@ def preview_intake(c, b):
     return language.extract(b.source, b.language, allow_local=c.settings.mode == "demo")
 
 
+@get("/orders/intake/customers", "leader")
+def recent_customers(c):
+    """Return group-local choices without putting contact searches in the URL."""
+    b, o = d.buyers.c, d.orders.c
+    query = (
+        sa.select(b.name, b.email)
+        .select_from(d.buyers)
+        .join(d.orders, sa.and_(b.id == o.buyer_id, b.group_id == o.group_id))
+        .where(b.group_id == c.group, o.revision > 0, o.status != "cancelled")
+        .group_by(b.id, b.name, b.email)
+        .order_by(sa.func.max(o.created_at).desc(), b.id)
+        .limit(20)
+    )
+    return {"items": [dict(row) for row in c.db.execute(query).mappings()]}
+
+
 @get("/orders", "leader")
 def list_orders(c):
     raw_limit = c.req.query_params.get("limit", "50")
@@ -576,6 +592,10 @@ def my_work(c):
         spec = c.row_by(d.specs, order_id=o["id"], revision=a["revision"])
         batch = choose(lots(c, o, a["revision"]), a["batch_id"])
         effective = {**spec["fields"], **batch["counts"].get("terms", {})}
+        # Pair each worker's totals with the exact events represented in this
+        # snapshot. A client that lost an acknowledgement must not count the
+        # same update again while its offline queue is retrying.
+        reports = d.rows(c.db, d.progress, group_id=c.group, assignment_id=a["id"])
         items.append(
             {
                 **a,
@@ -595,10 +615,10 @@ def my_work(c):
                 "order_status": o["status"] if a["revision"] == o["revision"] else "superseded",
                 **holds[o["id"]],
                 "batch_name": batch["counts"].get("name", ""),
-                "reported": sum(
-                    p["delta"] - p["rejected"]
-                    for p in d.rows(c.db, d.progress, assignment_id=a["id"])
-                ),
+                "reported": sum(p["delta"] - p["rejected"] for p in reports),
+                "inspected_accepted": sum(p["accepted"] for p in reports),
+                "inspected_rejected": sum(p["rejected"] for p in reports),
+                "report_event_ids": [p["event_id"] for p in reports],
             }
         )
     amendments = []
@@ -607,6 +627,8 @@ def my_work(c):
             amendments.append(
                 {
                     "id": ch["id"],
+                    "order_id": ch["order_id"],
+                    "order_title": c.order(oid=ch["order_id"])["title"],
                     "request": ch["request"],
                     "revision": ch["proposal_version"],
                     "affected_quantity": ch["impact"]["affected_quantity"],

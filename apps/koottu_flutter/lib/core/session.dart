@@ -38,8 +38,26 @@ class Session extends ChangeNotifier {
   String? selectedGroup;
   Json? me;
   String language = 'en';
+  // Like the text scale, this is a preference for this device. It grants
+  // no extra access and includes no account or group data.
+  bool simpleMode = false;
+  Future<void> setSimpleMode(bool on) async {
+    if (simpleMode == on) return;
+    try {
+      await syncStore.write('simpleMode', on.toString());
+    } catch (_) {
+      throw const ApiIssue('persistent_storage_unavailable', 0);
+    }
+    simpleMode = on;
+    notifyListeners();
+  }
+
   bool ready = false, demo = false;
   String? offlineAt, startupError;
+  // Concurrent loads can finish in any order. Keep freshness with the actual
+  // response, outside the JSON which may be reused in an edit or a retry.
+  final _offlineCopies = Expando<String>();
+  String? cachedAt(Json response) => _offlineCopies[response];
   bool sessionExpired = false;
   String expiredRole = 'leader';
   int generation = 0;
@@ -313,6 +331,7 @@ class Session extends ChangeNotifier {
     startupError = null;
     try {
       language = await io.readLocal('language') ?? 'en';
+      simpleMode = await syncStore.read('simpleMode') == 'true';
       // The identity and selected group must come from the same account and
       // the same successful /me response, even after an interrupted switch.
       selectedGroup = null;
@@ -757,7 +776,9 @@ class Session extends ChangeNotifier {
       if (saved == null) rethrow;
       final cached = jsonDecode(saved);
       offlineAt = cached['at'];
-      return Map<String, dynamic>.from(cached['data']);
+      final copy = Map<String, dynamic>.from(cached['data']);
+      _offlineCopies[copy] = offlineAt;
+      return copy;
     }
   }
 
@@ -921,10 +942,10 @@ class Session extends ChangeNotifier {
         }
         final result = jsonEncode(item);
         final saved = await syncStore.replace(localKey, sending, result);
-          // An open queue can read the intermediate uploading lease during
-          // startup. Even if a second offline attempt restores identical bytes,
-          // that screen still needs to redraw the persisted queued state.
-          if (saved == 1 && active()) {
+        // An open queue can read the intermediate uploading lease during
+        // startup. Even if a second offline attempt restores identical bytes,
+        // that screen still needs to redraw the persisted queued state.
+        if (saved == 1 && active()) {
           notifyListeners();
         }
       }

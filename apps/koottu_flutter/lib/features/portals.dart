@@ -7,6 +7,7 @@ import '../core/session.dart';
 import '../core/theme.dart';
 import '../shared/forms.dart';
 import '../shared/ui.dart';
+import 'voice.dart';
 
 class Buyer extends ConsumerStatefulWidget {
   final String? token;
@@ -18,6 +19,54 @@ class Buyer extends ConsumerStatefulWidget {
 class _BuyerState extends ConsumerState<Buyer> with ApiActions {
   String t(String key) => tr(context, key);
   Session get api => ref.read(sessionProvider);
+  String fieldName(String field) =>
+      t(field == 'payment_terms' ? 'terms' : field);
+
+  Widget comparison(String name, String current, String proposal) {
+    Widget half(String label, String value, Color color) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          t(label),
+          style: const TextStyle(fontSize: 13, color: KoottuColors.muted),
+        ),
+        Text(
+          value,
+          style: TextStyle(fontWeight: FontWeight.w700, color: color),
+        ),
+      ],
+    );
+    final old = half('flowNow', current, KoottuColors.text);
+    final proposed = half('flowNew', proposal, KoottuColors.green);
+    return StackList([
+      Text(name, style: Theme.of(context).textTheme.titleMedium),
+      LayoutBuilder(
+        builder: (c, box) {
+          if (box.maxWidth < 20 * MediaQuery.textScalerOf(c).scale(14) ||
+              current.length > 22 ||
+              proposal.length > 22) {
+            return StackList([old, proposed], gap: 5);
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: old),
+              const Padding(
+                padding: EdgeInsets.all(6),
+                child: Icon(
+                  Icons.arrow_forward_rounded,
+                  size: 18,
+                  color: KoottuColors.green,
+                ),
+              ),
+              Expanded(child: proposed),
+            ],
+          );
+        },
+      ),
+    ], gap: 5);
+  }
+
   @override
   Widget build(BuildContext c) {
     final session = ref.watch(sessionProvider), token = widget.token;
@@ -66,50 +115,191 @@ class _BuyerState extends ConsumerState<Buyer> with ApiActions {
       content = Load(
         '/review/$token',
         (v) {
-          final f = v['fields'], amend = v['subject'] == 'change';
+          final f = v['fields'] as Json;
+          final subject = v['subject'];
+          final amend = subject == 'change';
           final pending =
-              v['status'] == 'awaiting_approval' && v['own_decision'] == null;
+              const {
+                'quote',
+                'sample',
+                'change',
+                'delivery',
+              }.contains(subject) &&
+              v['status'] == 'awaiting_approval' &&
+              v['own_decision'] == null;
+          final approve = switch (subject) {
+            'change' => 'approveChange',
+            'delivery' => 'confirmDelivery',
+            'sample' => 'flowApproveSample',
+            _ => 'approveQuote',
+          };
+          final amount = v['original_value_paise'] == null
+              ? t('flowNoQuote')
+              : money(v['original_value_paise'], session.language);
+          final revised = money(v['revised_value_paise'], session.language);
+          final quantity = orderQuantity(c, f['quantity'], f['unit']);
+          final changes = <String, dynamic>{
+            if (v['proposed_finish'] != null) 'finish': v['proposed_finish'],
+            ...?v['changed_terms'] as Json?,
+          }..remove('due');
+          final summary = [
+            v['title'],
+            quantity,
+            '${t('orderValue')} · $amount',
+            '${t('due')} · ${f['due']}',
+            if (amend) ...[
+              '${t('revisedValue')} · $revised',
+              '${t('revisedDue')} · ${v['revised_due']}',
+            ],
+          ].join('\n');
+          final detail = [
+            summary,
+            if (amend) ...[
+              if (v['affected_quantity'] != null)
+                '${t('affectedQty')} · ${orderQuantity(c, v['affected_quantity'], f['unit'])}',
+              for (final entry in changes.entries)
+                '${fieldName(entry.key)} · ${entry.value}',
+            ],
+            if (subject == 'delivery') t('flowDeliveryPrompt'),
+            if (subject == 'sample') v['sample']?['criteria'],
+            '${t('specVersion')} ${v['spec_revision']} · v${v['revision']}',
+          ].whereType<String>().join('\n');
+          Future<void> decide(String action) => act(() async {
+            if (!await confirmDialog(
+              c,
+              action == 'approve' ? approve : action,
+              detail,
+            )) {
+              return;
+            }
+            if (!mounted ||
+                generation != api.generation ||
+                widget.token != token) {
+              return;
+            }
+            await api.request(
+              'POST',
+              '/review/decision',
+              body: {
+                'token': token,
+                'revision': v['revision'],
+                'decision': action,
+              },
+            );
+          });
           return StackList([
-            heading(c, 'orderReview'),
-            Panel(
-              Row(
-                children: [
-                  if (f['unit'] == 'bag')
-                    Image.asset(
-                      'assets/bag_v2.png',
-                      width: 59,
-                      height: 72,
-                      excludeFromSemantics: true,
-                    )
-                  else
-                    const Icon(Icons.inventory_2_outlined, size: 42),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Text(
-                      v['title'],
-                      style: Theme.of(c).textTheme.titleLarge,
-                    ),
+            heading(c, switch (subject) {
+              'quote' => 'flowReviewQuote',
+              'change' => 'changeRequest',
+              'delivery' => 'deliver',
+              'sample' => 'sampleReview',
+              _ => 'orderReview',
+            }),
+            if (v['own_decision'] != null)
+              Panel(
+                StackList([
+                  Row(
+                    children: [
+                      Icon(
+                        v['own_decision']['decision'] == 'approve'
+                            ? Icons.check_circle_outline
+                            : Icons.do_disturb_alt,
+                        color: KoottuColors.green,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            '${t("decisionRecorded")} · ${t(v['own_decision']['decision'] == 'approve' ? 'approved' : 'declined')}',
+                            style: Theme.of(c).textTheme.titleMedium,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-            ),
+                  if (amend && v['status'] == 'awaiting_approval')
+                    Text(t('flowChangeWaiting')),
+                ]),
+                color: KoottuColors.leaf,
+              )
+            else if (!pending)
+              Notice(t('flowReadOnly')),
             Panel(
               StackList([
+                Row(
+                  children: [
+                    if (f['unit'] == 'bag')
+                      Image.asset(
+                        'assets/bag_v2.png',
+                        width: 56,
+                        height: 64,
+                        excludeFromSemantics: true,
+                      )
+                    else
+                      const Icon(
+                        Icons.inventory_2_outlined,
+                        size: 36,
+                        color: KoottuColors.blue,
+                      ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        v['title'],
+                        style: Theme.of(c).textTheme.titleLarge,
+                      ),
+                    ),
+                  ],
+                ),
+                if (v['order_status'] != null)
+                  figure(c, t('status'), t(v['order_status'])),
+                figure(c, t('quantity'), quantity),
                 figure(
                   c,
-                  t('quantity'),
-                  orderQuantity(c, f['quantity'], f['unit']),
+                  t('unitPrice'),
+                  money(f['unit_price_paise'], session.language),
                 ),
-                figure(c, t('unitPrice'), money(f['unit_price_paise'])),
-                figure(c, t('orderValue'), money(v['original_value_paise'])),
-                figure(c, t('due'), f['due']),
-                figure(c, t('specVersion'), v['spec_revision']),
-                Text('${f['dimensions']} · ${f['material']} · ${f['finish']}'),
-                Text(f['payment_terms']),
-              ], gap: 2),
+                if (!amend) ...[
+                  figure(c, t('orderValue'), amount),
+                  figure(c, t('due'), f['due']),
+                ],
+                ReadAloud(
+                  detail.runes.length <= 1400 ? detail : summary,
+                  key: ValueKey((token, v['revision'], session.language)),
+                ),
+              ], gap: 5),
+              color: KoottuColors.sky,
             ),
-            if (v['order_status'] != null)
-              figure(c, t('status'), t(v['order_status'])),
+            if (amend)
+              Panel(
+                StackList([
+                  subheading(c, 'flowProposed'),
+                  Text(v['request']),
+                  if (pending) Text(t('flowChangePrompt')),
+                  if (v['affected_quantity'] != null)
+                    figure(
+                      c,
+                      t('affectedQty'),
+                      orderQuantity(c, v['affected_quantity'], f['unit']),
+                    ),
+                  for (final lot in v['affected_lots'] ?? []) Text(lot),
+                  const Divider(height: 1),
+                  comparison(t('orderValue'), amount, revised),
+                  figure(
+                    c,
+                    t('extraCost'),
+                    money(v['additional_paise'], session.language),
+                  ),
+                  comparison(t('due'), f['due'], v['revised_due']),
+                  for (final change in changes.entries)
+                    comparison(
+                      fieldName(change.key),
+                      f[change.key]?.toString() ?? '—',
+                      change.value.toString(),
+                    ),
+                ]),
+                color: KoottuColors.honey,
+              ),
             if (v['sample'] != null)
               Panel(
                 StackList([
@@ -126,73 +316,45 @@ class _BuyerState extends ConsumerState<Buyer> with ApiActions {
                     ),
                 ]),
               ),
-            if ((v['batches'] as List? ?? []).length > 1)
-              for (final lot in v['batches'])
-                figure(
-                  c,
-                  lot['name'],
-                  '${orderQuantity(c, lot['quantity'], f['unit'])} · ${lot['terms']['finish'] ?? f['finish']}',
-                ),
-            if (amend)
-              Panel(
-                StackList([
-                  subheading(c, 'changeRequest'),
-                  Text(v['request']),
-                  for (final lot in v['affected_lots'] ?? []) Text(lot),
-                  for (final e in (v['changed_terms'] as Map? ?? {}).entries)
-                    figure(c, t(e.key), e.value),
-                  figure(c, t('extraCost'), money(v['additional_paise'])),
-                  figure(c, t('revisedValue'), money(v['revised_value_paise'])),
-                  figure(c, t('revisedDue'), v['revised_due']),
-                ]),
-                color: KoottuColors.honey,
+            Panel(
+              StackList([
+                subheading(c, 'flowCurrent'),
+                figure(c, t('specVersion'), v['spec_revision']),
+                for (final key in [
+                  'product',
+                  'dimensions',
+                  'material',
+                  'finish',
+                  'criteria',
+                  'payment_terms',
+                ])
+                  if (f[key] != null && f[key].toString().trim().isNotEmpty)
+                    figure(c, fieldName(key), f[key]),
+                if ((v['batches'] as List? ?? []).length > 1)
+                  for (final lot in v['batches'])
+                    figure(
+                      c,
+                      lot['name'],
+                      '${orderQuantity(c, lot['quantity'], f['unit'])} · ${lot['terms']['finish'] ?? f['finish']}',
+                    ),
+              ], gap: 3),
+            ),
+            if (pending) ...[
+              if (subject == 'delivery') Notice(t('flowDeliveryPrompt')),
+              ActionButton(
+                approve,
+                Icons.check_circle_outline,
+                busy ? null : () => decide('approve'),
               ),
-            if (v['own_decision'] != null)
-              Notice(
-                '${t("decisionRecorded")} · ${t(v['own_decision']['decision'])}',
-              ),
-            if (pending)
-              for (final decision in ['approve', 'decline'])
-                ActionButton(
-                  decision == 'approve'
-                      ? (amend
-                            ? 'approveChange'
-                            : v['subject'] == 'delivery'
-                            ? 'confirmDelivery'
-                            : v['subject'] == 'sample'
-                            ? 'sampleReview'
-                            : 'approveQuote')
-                      : 'decline',
-                  decision == 'approve' ? Icons.check : Icons.close,
-                  busy
-                      ? null
-                      : () => act(() async {
-                          if (!await confirmDialog(
-                            c,
-                            decision,
-                            '${v['title']} · v${v['revision']} · ${money(v['revised_value_paise'] ?? v['original_value_paise'])}',
-                          )) {
-                            return;
-                          }
-                          if (!mounted ||
-                              generation != api.generation ||
-                              widget.token != token) {
-                            return;
-                          }
-                          await api.request(
-                            'POST',
-                            '/review/decision',
-                            body: {
-                              'token': token,
-                              'revision': v['revision'],
-                              'decision': decision,
-                            },
-                          );
-                        }),
-                  color: decision == 'approve'
-                      ? KoottuColors.green
-                      : KoottuColors.error,
+              OutlinedButton.icon(
+                onPressed: busy ? null : () => decide('decline'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: KoottuColors.error,
                 ),
+                icon: const Icon(Icons.close),
+                label: Text(t('decline')),
+              ),
+            ],
             OutlinedButton.icon(
               onPressed: busy
                   ? null
@@ -203,7 +365,12 @@ class _BuyerState extends ConsumerState<Buyer> with ApiActions {
                           'kind',
                           choices: {
                             'message': t('message'),
-                            'change_request': t('requestChange'),
+                            if (!amend &&
+                                const {
+                                  'agreed',
+                                  'in_production',
+                                }.contains(v['order_status']))
+                              'change_request': t('requestChange'),
                           },
                         ),
                         const Input('message', 'message', kind: 'long'),

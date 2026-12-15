@@ -1,20 +1,21 @@
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 
 class KoottuColors {
   static const green = Color(0xff106048),
       word = Color(0xff153c30),
-      plum = Color(0xff587537),
+      plum = Color(0xff71448a),
       voice = Color(0xff23704d),
-      blue = Color(0xff2d7c7c),
-      amber = Color(0xffa47919),
+      blue = Color(0xff175e87),
+      amber = Color(0xff904715),
       cream = Color(0xfffcfaf4),
       paper = Color(0xffffffff),
       line = Color(0xffdfe5dc),
-      outline = Color(0xff85968d),
+      outline = Color(0xff718279),
       text = Color(0xff1c3028),
       muted = Color(0xff55665f),
       leaf = Color(0xffedf5e6),
-      lavender = Color(0xffeef6eb),
+      lavender = Color(0xfff5eff9),
       sky = Color(0xffe5f3ef),
       honey = Color(0xfffff5d9),
       peach = Color(0xffffece1),
@@ -38,8 +39,43 @@ const _buttonText = TextStyle(
   fontWeight: FontWeight.w700,
 );
 
-ThemeData theme() => ThemeData(
+class _StepTransition extends PageTransitionsBuilder {
+  const _StepTransition();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (MediaQuery.disableAnimationsOf(context) || route.isFirst) return child;
+    final eased = animation.drive(CurveTween(curve: Curves.easeOutCubic));
+    return FadeTransition(
+      opacity: eased,
+      child: SlideTransition(
+        position: eased.drive(
+          Tween(begin: const Offset(0, .028), end: Offset.zero),
+        ),
+        child: child,
+      ),
+    );
+  }
+}
+
+ThemeData theme({bool simple = false}) => ThemeData(
   useMaterial3: true,
+  pageTransitionsTheme: const PageTransitionsTheme(
+    builders: {
+      TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+      TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+      TargetPlatform.android: _StepTransition(),
+      TargetPlatform.linux: _StepTransition(),
+      TargetPlatform.windows: _StepTransition(),
+      TargetPlatform.fuchsia: _StepTransition(),
+    },
+  ),
   visualDensity: VisualDensity.standard,
   fontFamily: 'Noto Sans',
   fontFamilyFallback: _fallbackFonts,
@@ -99,7 +135,7 @@ ThemeData theme() => ThemeData(
   ),
   filledButtonTheme: FilledButtonThemeData(
     style: FilledButton.styleFrom(
-      minimumSize: const Size(48, 52),
+      minimumSize: Size(48, simple ? 60 : 52),
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       textStyle: _buttonText,
@@ -107,7 +143,7 @@ ThemeData theme() => ThemeData(
   ),
   outlinedButtonTheme: OutlinedButtonThemeData(
     style: OutlinedButton.styleFrom(
-      minimumSize: const Size(48, 48),
+      minimumSize: Size(48, simple ? 56 : 48),
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
       backgroundColor: KoottuColors.paper,
       side: const BorderSide(color: Color(0xffadbfb4)),
@@ -116,6 +152,12 @@ ThemeData theme() => ThemeData(
     ),
   ),
   dividerTheme: const DividerThemeData(color: KoottuColors.line, space: 24),
+  textButtonTheme: TextButtonThemeData(
+    style: TextButton.styleFrom(
+      minimumSize: Size(48, simple ? 54 : 48),
+      textStyle: _buttonText.copyWith(fontSize: 14),
+    ),
+  ),
   snackBarTheme: SnackBarThemeData(
     behavior: SnackBarBehavior.floating,
     backgroundColor: KoottuColors.word,

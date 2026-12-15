@@ -307,6 +307,7 @@ def test_create_is_atomic_idempotent_and_keeps_approval_separate(person, web):
         "price_status": "quoted",
         "price_paise": 18000,
         "sample_decided": False,
+        "due_time": "12:30",
     }
     assert created["approvals"] == created["review_links"] == created["payments"] == []
     assert created["quote"] is None and created["plan"] is None

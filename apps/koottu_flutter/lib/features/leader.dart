@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../core/language.dart';
+import '../core/notification_route.dart';
 import '../core/session.dart';
 import '../core/theme.dart';
 import '../shared/forms.dart';
 import '../shared/ui.dart';
 import 'member_invitation.dart';
+import 'dashboard.dart';
 
 class Leader extends ConsumerStatefulWidget {
   final String tab;
@@ -311,14 +313,6 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
 
   Widget home(Json data) {
     final c = context;
-    final orders = List<Json>.from(
-      data['items'],
-    ).where((o) => !['cancelled', 'closed'].contains(o['status'])).toList();
-    orders.sort(
-      (a, b) => (a['status'] == 'in_production' ? 0 : 1).compareTo(
-        b['status'] == 'in_production' ? 0 : 1,
-      ),
-    );
     final tiles = PairGrid([
       Tile(
         'newOrder',
@@ -353,76 +347,99 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
       final requests = joinRequests(inbox);
       final tasks = List<Json>.from(
         inbox['items'],
-      ).where((r) => r['status'] != 'done').toList();
-      final otherTasks = tasks.where(
-        (t) => requests.isEmpty || t['kind'] != 'join_requested',
-      );
-      final prompt = DashboardGreeting(
-        api.me?['profile']['name'] ?? '',
-        '${data['active_count'] ?? orders.length} ${tr(c, "activeOrders")} · ${inbox['active_count'] ?? tasks.length} ${tr(c, "pendingActions")}',
-      );
-      final blocks = StackList([
-        heading(c, 'activeOrders'),
-        if (orders.isEmpty)
-          Panel(
-            Row(
-              children: [
-                const Icon(
-                  Icons.inventory_2_outlined,
-                  color: KoottuColors.green,
+      ).where((r) => r['status'] != 'done');
+      final reminder = tasks
+          .where(
+            (t) =>
+                t['kind'] != 'join_requested' &&
+                t['kind'] != 'daily_leader_digest',
+          )
+          .firstOrNull;
+      final kind = reminder?['kind'] as String?;
+      final reminderTitle = kind == null || tr(c, kind) == kind
+          ? tr(c, 'taskUnknown')
+          : tr(c, kind);
+      final simple = api.simpleMode;
+      final actions = StackList([
+        ActionButton(
+          'voiceOrder',
+          Icons.mic_rounded,
+          () => c.push('/orders/new?voice=1'),
+        ),
+        if (simple) ...[
+          OutlinedButton.icon(
+            onPressed: () => c.push('/orders/new'),
+            icon: const Icon(Icons.add),
+            label: Text(tr(c, 'newOrder')),
+          ),
+          ExpansionTile(
+            title: Text(tr(c, 'dashMore')),
+            tilePadding: EdgeInsets.zero,
+            children: [
+              for (final choice in [
+                ('allocate', 'plan'),
+                ('track', 'production'),
+                ('payments', 'accounts'),
+              ])
+                ListTile(
+                  title: Text(tr(c, choice.$1)),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => c.push('/leader/orders?focus=${choice.$2}'),
                 ),
-                const SizedBox(width: 12),
-                Expanded(child: Text(tr(c, 'emptyOrders'))),
-              ],
-            ),
+            ],
           ),
-        for (final o in orders.take(2)) orderCard(o),
-        if (otherTasks.isNotEmpty)
-          InkWell(
-            onTap: () => c.push('/inbox'),
-            child: Panel(
-              Row(
-                children: [
-                  const Icon(
-                    Icons.notifications_active_outlined,
-                    color: KoottuColors.amber,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(child: Text(tr(c, otherTasks.first['kind']))),
-                  const Icon(Icons.chevron_right),
-                ],
-              ),
-              color: KoottuColors.honey,
-            ),
-          ),
+        ] else
+          tiles,
       ]);
+      final worklist = LeaderPriorities(
+        data,
+        simple: simple,
+        joins: requests.isEmpty ? 0 : requests.length - 1,
+      );
+      final empty = data['items'].isEmpty;
       return LayoutBuilder(
         builder: (c, b) => StackList([
-          prompt,
+          DashboardGreeting(
+            api.me?['profile']['name'] ?? '',
+            '${tr(c, "activeOrders")} ${data['active_count'] ?? 0} · ${tr(c, "inbox")} ${inbox['active_count'] ?? tasks.length}',
+          ),
           ...feedback,
           ...requests,
           if (b.maxWidth >= 790)
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(child: tiles),
+                Expanded(
+                  child: StackList([if (empty) emptyOrders(c), worklist]),
+                ),
                 const SizedBox(width: 18),
-                Expanded(child: blocks),
+                Expanded(child: actions),
               ],
             )
           else ...[
-            tiles,
-            blocks,
+            if (!empty) worklist,
+            actions,
+            if (empty) ...[emptyOrders(c), worklist],
           ],
-          OutlinedButton.icon(
-            onPressed: () => c.push('/orders/new'),
-            icon: const Icon(Icons.mic_none),
-            label: Text(tr(c, 'voiceOrder')),
-          ),
+          if (reminder != null)
+            linkCard(
+              c,
+              reminderTitle,
+              reminder['order_title'] ?? tr(c, 'inbox'),
+              Icons.notifications_active_outlined,
+              () => c.push(taskDestination('leader', reminder) ?? '/inbox'),
+            ),
         ]),
       );
     }, epoch: epoch);
   }
+
+  Widget emptyOrders(BuildContext c) => Panel(
+    StackList([
+      const WorkflowArt(ArtScene.orders, height: 88),
+      Text(tr(c, 'emptyOrders'), textAlign: TextAlign.center),
+    ]),
+  );
 
   @override
   Widget build(BuildContext c) {
@@ -600,8 +617,22 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
         path,
         (v) => StackList([
           ActionButton('newOrder', Icons.add, () => c.push('/orders/new')),
-          if (v['items'].isEmpty) Notice(tr(c, 'emptyOrders')),
-          for (final o in v['items']) orderCard(o),
+          if (v['items'].isEmpty) emptyOrders(c),
+          for (final o in v['items'])
+            StackList([
+              orderCard(o),
+              if (o['revision'] > 0 && o['status'] != 'cancelled')
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: () => c.push(
+                      '/orders/new?repeat=${Uri.encodeQueryComponent(o['id'])}',
+                    ),
+                    icon: const Icon(Icons.content_copy_rounded, size: 18),
+                    label: Text(tr(c, 'dashRepeat')),
+                  ),
+                ),
+            ], gap: 0),
           if (orderPages.isNotEmpty || v['next_cursor'] != null)
             Wrap(
               spacing: 8,
@@ -622,7 +653,7 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
         key: ValueKey(path),
       );
     } else {
-      content = Load('/orders?view=active&limit=2', home, epoch: epoch);
+      content = Load('/leader/dashboard', home, epoch: epoch);
     }
     return PageFrame(
       tab == 'home' ? 'groupLeader' : tab,

@@ -97,6 +97,26 @@ Matcher _issue(String code) =>
 
 void main() {
   test(
+    'Simple mode saves a device preference without changing the account',
+    () async {
+      final session = _Session();
+      var notifications = 0;
+      session.addListener(() => notifications++);
+      expect(session.simpleMode, isFalse);
+      await session.setSimpleMode(true);
+      await session.setSimpleMode(true);
+      expect(session.syncStore.stored, {'simpleMode': 'true'});
+      expect(session.simpleMode, isTrue);
+      expect(notifications, 1);
+      await session.setSimpleMode(false);
+      expect(session.syncStore.stored, {'simpleMode': 'false'});
+      expect(session.selectedGroup, 'first');
+      expect(session.role, 'leader');
+      expect(session.authAttempts, isEmpty);
+    },
+  );
+
+  test(
     'Invitation retries use the same receipt after a lost reply or restart',
     () async {
       final token = 'invite_test-'.padRight(43, 'a');
@@ -212,6 +232,25 @@ void main() {
     await expectLater(session.identity(), _issue('session_changed'));
     expect(session.selectedGroup, 'first');
   });
+
+  test(
+    'Each offline result keeps its own timestamp after other reads',
+    () async {
+      final session = _Session();
+      for (final path in ['team', 'orders']) {
+        session.syncStore.stored['cache:worker:first:/$path'] = jsonEncode({
+          'at': path == 'team' ? '2026-12-09T08:23' : '2026-12-10T16:00',
+          'data': {'count': 2},
+        });
+      }
+      final team = await session.read('/team');
+      final orders = await session.read('/orders');
+      expect(session.cachedAt(team), '2026-12-09T08:23');
+      expect(session.cachedAt(orders), '2026-12-10T16:00');
+      expect(session.cachedAt({'count': 2}), isNull);
+      expect(team, {'count': 2});
+    },
+  );
 
   test(
     'In-flight drafts and offline reads cannot cross an account switch',

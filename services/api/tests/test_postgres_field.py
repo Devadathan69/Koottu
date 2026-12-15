@@ -14,6 +14,17 @@ def test_postgres_direct_client_access_is_denied():
     engine = create_engine(os.environ["DATABASE_URL"])
     try:
         with engine.connect() as connection:
+            # The migration tracker is outside meta.tables. Unlike business
+            # tables it must also be inaccessible to the application login.
+            assert connection.scalar(text("""
+                SELECT relrowsecurity AND NOT relforcerowsecurity
+                FROM pg_class WHERE oid = 'public.alembic_version'::regclass
+            """))
+            for role in ("anon", "authenticated", "koottu_runtime"):
+                assert not connection.scalar(text("""
+                    SELECT has_table_privilege(:role, 'public.alembic_version',
+                        'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                """), {"role": role}), role
             for table in meta.tables:
                 flags = connection.execute(
                     text("""

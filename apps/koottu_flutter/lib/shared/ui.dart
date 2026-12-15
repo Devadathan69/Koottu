@@ -6,6 +6,68 @@ import 'package:go_router/go_router.dart';
 import '../core/language.dart';
 import '../core/session.dart';
 import '../core/theme.dart';
+import 'workflow_art.dart';
+
+export 'workflow_art.dart';
+
+class SimpleModeControl extends ConsumerStatefulWidget {
+  final bool compact;
+  const SimpleModeControl({super.key, this.compact = false});
+
+  @override
+  ConsumerState<SimpleModeControl> createState() => _SimpleModeControlState();
+}
+
+class _SimpleModeControlState extends ConsumerState<SimpleModeControl> {
+  bool writing = false;
+
+  Future<void> update(bool value) async {
+    if (writing) return;
+    setState(() => writing = true);
+    try {
+      await ref.read(sessionProvider).setSimpleMode(value);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(humanError(context, e))));
+      }
+    } finally {
+      if (mounted) setState(() => writing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    final on = ref.watch(sessionProvider.select((s) => s.simpleMode));
+    final toggle = SwitchListTile.adaptive(
+      value: on,
+      onChanged: writing ? null : update,
+      contentPadding: EdgeInsets.symmetric(
+        horizontal: widget.compact ? 5 : 14,
+        vertical: widget.compact ? 0 : 5,
+      ),
+      title: Row(
+        children: [
+          const Icon(
+            Icons.text_increase_rounded,
+            size: 22,
+            color: KoottuColors.green,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              tr(c, 'simpleMode'),
+              style: Theme.of(c).textTheme.titleMedium,
+            ),
+          ),
+        ],
+      ),
+      subtitle: widget.compact ? null : Text(tr(c, 'simpleModeHelp')),
+    );
+    return widget.compact ? toggle : Panel(toggle, padding: EdgeInsets.zero);
+  }
+}
 
 class Panel extends StatelessWidget {
   final Widget child;
@@ -328,12 +390,7 @@ class _LoadState extends ConsumerState<Load> {
       future: future,
       builder: (c, s) {
         if (!s.hasData && !s.hasError) {
-          return const Center(
-            child: Padding(
-              padding: EdgeInsets.all(30),
-              child: CircularProgressIndicator(),
-            ),
-          );
+          return const LoadingRows();
         }
         if (s.hasError) {
           return StackList([
@@ -345,14 +402,35 @@ class _LoadState extends ConsumerState<Load> {
             ),
           ]);
         }
-        final at = ref.read(sessionProvider).offlineAt;
+        final at = ref.read(sessionProvider).cachedAt(s.requireData);
         return StackList([
-          if (at != null) Notice('${tr(c, "cached")} · $at'),
+          if (at != null) Notice(_offlineLabel(c, at)),
           widget.builder(s.requireData),
         ]);
       },
     );
   }
+}
+
+String _offlineLabel(BuildContext context, String raw) {
+  final label = tr(context, 'cached');
+  final date = DateTime.tryParse(raw)?.toLocal();
+  if (date == null) return label;
+  final local = MaterialLocalizations.of(context);
+  final time = local.formatTimeOfDay(
+    TimeOfDay.fromDateTime(date),
+    alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+  );
+  return '$label · ${local.formatShortDate(date)} · $time';
+}
+
+String displayDueDate(BuildContext context, String day) {
+  // A delivery day is a calendar date, independent of the phone's time zone.
+  final date = DateTime.tryParse(day);
+  if (date == null || date.toIso8601String().split('T').first != day) {
+    return day;
+  }
+  return MaterialLocalizations.of(context).formatShortDate(date);
 }
 
 String humanError(BuildContext c, Object? e) {
@@ -457,6 +535,12 @@ class PageFrame extends ConsumerWidget {
           ];
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight:
+            (MediaQuery.textScalerOf(c).scale(19) *
+                        (subtitle == null ? 1.65 : 2.6) +
+                    10)
+                .clamp(60.0, double.infinity)
+                .toDouble(),
         backgroundColor: KoottuColors.paper,
         foregroundColor: KoottuColors.word,
         bottom: PreferredSize(
@@ -480,7 +564,12 @@ class PageFrame extends ConsumerWidget {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(tr(c, title), style: Theme.of(c).appBarTheme.titleTextStyle),
+            Text(
+              tr(c, title),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(c).appBarTheme.titleTextStyle,
+            ),
             if (subtitle != null)
               Text(
                 subtitle!,

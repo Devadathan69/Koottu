@@ -30,7 +30,10 @@ String? taskDestination(String role, Json task) {
   final order = task['order_id'];
   if (!_validId(order) || kind == 'daily_leader_digest') return null;
   if (role == 'member') {
-    return kind == 'correction_resolved' ? '/member/earnings' : '/member/work';
+    if (kind == 'correction_resolved') return '/member/earnings';
+    return task['focus_work'] == true || task['order_title'] is String
+        ? '/member/work?order=$order'
+        : '/member/work';
   }
   final section = switch (kind) {
     'change_requested' ||

@@ -146,7 +146,14 @@ GoRouter routes(Session s) => GoRouter(
       path: '/member/:tab',
       builder: (_, st) => Member(st.pathParameters['tab']!),
     ),
-    GoRoute(path: '/orders/new', builder: (_, _) => const Intake()),
+    GoRoute(
+      path: '/orders/new',
+      builder: (_, st) => Intake(
+        key: ValueKey(st.uri.toString()),
+        voiceFirst: st.uri.queryParameters['voice'] == '1',
+        repeatOrder: st.uri.queryParameters['repeat'],
+      ),
+    ),
     GoRoute(
       path: '/orders/:id',
       builder: (_, st) => OrderDetail(st.pathParameters['id']!),
@@ -223,7 +230,21 @@ class _KoottuState extends ConsumerState<Koottu> {
   Widget build(BuildContext c) => MaterialApp.router(
     title: 'Koottu',
     debugShowCheckedModeBanner: false,
-    theme: theme(),
+    theme: theme(
+      simple: ref.watch(sessionProvider.select((s) => s.simpleMode)),
+    ),
+    builder: (context, child) {
+      final media = MediaQuery.of(context);
+      if (!ref.watch(sessionProvider.select((s) => s.simpleMode))) {
+        return child!;
+      }
+      return MediaQuery(
+        data: media.copyWith(
+          textScaler: media.textScaler.clamp(minScaleFactor: 1.16),
+        ),
+        child: child!,
+      );
+    },
     routerConfig: router,
     locale: Locale(ref.watch(sessionProvider).language),
     supportedLocales: Words.locales,

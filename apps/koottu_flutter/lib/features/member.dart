@@ -6,26 +6,10 @@ import '../core/session.dart';
 import '../core/theme.dart';
 import '../shared/forms.dart';
 import '../shared/ui.dart';
+import 'member_progress.dart';
 import 'voice.dart';
 
-/// Suggest a count from one unambiguous numeral. A second quantity, a
-/// decimal amount or a negative count needs manual review instead.
-String? progressCount(String speech) {
-  final text = normalizeDigits(speech);
-  if (RegExp(
-    r'(?:\b(?:not|no|never|minus|remaining|left)\b|ഇല്ല|അല്ല|ബാക്കി|नहीं|बाकी|[.₹]\s*\d|\d\s*%)',
-    caseSensitive: false,
-  ).hasMatch(text)) {
-    return null;
-  }
-  if (RegExp(r'[-−]\s*\d').hasMatch(text)) return null;
-  final matches = RegExp(r'\d+').allMatches(text);
-  if (matches.length != 1) return null;
-  final count = parseWhole(matches.single[0]!);
-  return count != null && count > 0 && count <= 10000000
-      ? count.toString()
-      : null;
-}
+export 'member_progress.dart' show progressCount;
 
 class Member extends ConsumerStatefulWidget {
   final String tab;
@@ -57,156 +41,251 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
     await api.request('POST', '/assignments/${a['id']}/respond', body: body);
   }
 
-  Future<void> update(Json a) async {
+  Future<void> update(Json a, WorkCounts counts) async {
+    if (busy || ModalRoute.of(context)?.isCurrent != true) return;
     final generation = api.generation;
-    final remaining = a['quantity'] - a['reported'];
-    final field = GlobalKey<FormFieldState<String>>();
-    int? draft;
-    String? speech;
-    String? suggested;
-    final count = TextEditingController();
-    final confirmed = await showDialog<bool>(
+    final value = await showModalBottomSheet<int>(
       context: context,
-      builder: (d) => AlertDialog(
-        title: Text(t('updateProgress')),
-        content: SingleChildScrollView(
-          child: StackList([
-            if (a['batch_name']?.isNotEmpty == true) Text(a['batch_name']),
-            Text('${a['title']} · ${t(a['operation'])} · v${a['revision']}'),
-            VoiceCapture('progress:${a['id']}', (text, _) {
-              speech = text;
-              final suggestion = progressCount(text);
-              if (count.text.isEmpty || count.text == suggested) {
-                count.text = suggestion ?? '';
-              }
-              suggested = suggestion;
-            }),
-            Text(t('newUnitsHint')),
-            TextFormField(
-              key: field,
-              controller: count,
-              keyboardType: TextInputType.number,
-              decoration: InputDecoration(
-                labelText: t('newUnits'),
-                errorMaxLines: 4,
-              ),
-              validator: (raw) {
-                final value = parseWhole(raw ?? '');
-                if (value == null || value <= 0) return t('invalid_quantity');
-                return value > remaining
-                    ? t('assignment_quantity_exceeded')
-                    : null;
-              },
-            ),
-          ]),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(d, false),
-            child: Text(t('cancel')),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (field.currentState?.validate() != true) return;
-              draft = parseWhole(count.text);
-              Navigator.pop(d, true);
-            },
-            child: Text(t('reviewFields')),
-          ),
-        ],
-      ),
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: KoottuColors.paper,
+      constraints: const BoxConstraints(maxWidth: 520),
+      builder: (_) => ProgressReview(a, counts, generation),
     );
-    if (confirmed != true || !mounted || generation != api.generation) return;
-    final value = draft!;
-    if (!await confirmDialog(
-      context,
-      'confirmProgress',
-      '${speech ?? a['title']}\n${t(a['operation'])} · ${orderQuantity(context, value, a['spec']['unit'])} · v${a['revision']}',
-    )) {
-      return;
-    }
-    if (!mounted || generation != api.generation) return;
-    final id = uuid.v4();
-    await api.enqueueProgress(a['batch_id'], {
-      'assignment_id': a['id'],
-      'event_id': id,
-      'delta': value,
-      'revision': a['revision'],
-      'occurred_at': DateTime.now().toUtc().toIso8601String(),
+    if (value == null || !mounted || generation != api.generation) return;
+    await act(() async {
+      final queue = await api.queue();
+      if (!mounted || generation != api.generation) return;
+      final latest = WorkCounts(a, queue);
+      if (latest.remaining != counts.remaining ||
+          latest.needsRefresh ||
+          value <= 0 ||
+          value > latest.remaining) {
+        throw const ApiIssue('assignment_quantity_exceeded', 409);
+      }
+      final id = uuid.v4();
+      await api.enqueueProgress(a['batch_id'], {
+        'assignment_id': a['id'],
+        'event_id': id,
+        'delta': value,
+        'revision': a['revision'],
+        'occurred_at': DateTime.now().toUtc().toIso8601String(),
+      });
+      if (!mounted || generation != api.generation) return;
+      // Show the durable entry immediately even if the radio goes away mid-sync.
+      setState(() {});
+      try {
+        await api.clearDraft('audio:progress:${a["id"]}');
+      } finally {
+        if (mounted && generation == api.generation) await api.synchronize();
+      }
     });
-    if (!mounted || generation != api.generation) return;
-    await api.clearDraft('audio:progress:${a['id']}');
-    await api.synchronize();
-    if (mounted) context.push('/sync');
   }
 
-  Widget assignment(Json a) => Panel(
-    StackList([
-      Row(
-        children: [
-          if (a['spec']['unit'] == 'bag')
-            Image.asset('assets/bag_v2.png', width: 62, height: 75)
-          else
-            const Icon(Icons.inventory_2_outlined, size: 43),
-          const SizedBox(width: 14),
-          Expanded(
-            child: StackList([
-              Text(
-                t(a['operation']),
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              Text(
-                orderQuantity(context, a['quantity'], a['spec']['unit']),
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              Text('${t("due")} · ${a['due']}'),
-              Text(
-                t(a['status']),
-                style: const TextStyle(
-                  color: KoottuColors.plum,
-                  fontWeight: FontWeight.w700,
+  String units(String label, int n) => t(label).replaceAll('{n}', '$n');
+
+  bool activeAssignment(Json a) =>
+      const {'proposed', 'accepted'}.contains(a['status']) &&
+      !const {
+        'superseded',
+        'cancelled',
+        'closed',
+        'delivered',
+        'settlement_pending',
+      }.contains(a['order_status']);
+
+  Widget assignment(Json a, WorkCounts count, String today, bool queueKnown) {
+    final simple = api.simpleMode;
+    final active = activeAssignment(a);
+    final due = a['due'] as String;
+    final dueLabel = displayDueDate(context, due);
+    final urgent = active && !count.complete && due.compareTo(today) <= 0;
+    final title = '${a['title']} · ${t(a["operation"])}';
+    final total = orderQuantity(context, count.total, a['spec']['unit']);
+    final reported = t('workCount')
+        .replaceAll('{count}', '${count.reported}')
+        .replaceAll('{total}', '${count.total}');
+    final canUpdate =
+        active &&
+        a['status'] == 'accepted' &&
+        a['order_status'] == 'in_production' &&
+        a['change_pending'] != true &&
+        a['sample_issue'] == null &&
+        count.remaining > 0;
+    final details = StackList([
+      Text(
+        '${t(a['status'])} · v${a['revision']} · ${money(a['rate_paise'], api.language)}',
+      ),
+      if (a['batch_name']?.isNotEmpty == true) Text(a['batch_name']),
+      for (final field in ['finish', 'criteria'])
+        if (a['spec'][field]?.toString().isNotEmpty == true)
+          Text(a['spec'][field].toString()),
+      if (a['order_status'] == 'superseded') Notice(t('superseded')),
+    ], gap: 5);
+    return Panel(
+      StackList([
+        Row(
+          children: [
+            if (a['status'] == 'accepted' && count.total > 0) ...[
+              SizedBox.square(
+                dimension: 58,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Positioned.fill(
+                      child: CircularProgressIndicator(
+                        value: (count.reported / count.total).clamp(0.0, 1.0),
+                        strokeWidth: 5,
+                        backgroundColor: KoottuColors.leaf,
+                        color: KoottuColors.green,
+                        semanticsLabel: reported,
+                      ),
+                    ),
+                    ExcludeSemantics(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '${(count.reported * 100 ~/ count.total).clamp(0, 100)}%',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ], gap: 3),
-          ),
-        ],
-      ),
-      Text('${a['title']} · v${a['revision']} · ${money(a['rate_paise'])}'),
-      Text('${a['spec']['finish']} · ${a['spec']['criteria']}'),
-      if (a['order_status'] != 'superseded' && a['change_pending'] == true)
-        Notice(t('change_requires_work_review')),
-      if (a['order_status'] == 'in_production' && a['sample_issue'] != null)
-        Notice("${t('sampleReview')} · ${t('needsAttention')}"),
-      if (a['status'] == 'proposed' && a['order_status'] != 'superseded')
-        Wrap(
-          spacing: 7,
-          children: [
-            for (final d in [
-              if (a['change_pending'] != true && a['order_status'] != 'paused')
-                'accept',
-              'decline',
-              'counter',
-            ])
-              OutlinedButton(
-                onPressed: busy ? null : () => act(() => response(a, d)),
-                child: Text(t(d)),
-              ),
+              const SizedBox(width: 16),
+            ],
+            Expanded(
+              child: StackList([
+                Text(title, style: Theme.of(context).textTheme.titleMedium),
+                Text(
+                  '${urgent ? t(due == today ? "workDueToday" : "workOverdue") : t("due")} · $dueLabel',
+                  style: TextStyle(
+                    color: urgent ? KoottuColors.error : KoottuColors.muted,
+                    fontWeight: urgent ? FontWeight.bold : FontWeight.normal,
+                  ),
+                ),
+              ], gap: 3),
+            ),
           ],
         ),
-      if (a['status'] == 'accepted' &&
-          a['order_status'] == 'in_production' &&
-          a['change_pending'] != true &&
-          a['sample_issue'] == null &&
-          a['reported'] < a['quantity'])
-        ActionButton(
-          'updateProgress',
-          Icons.check_circle_outline,
-          busy ? null : () => act(() => update(a)),
-          color: KoottuColors.plum,
-        ),
-    ]),
-    color: KoottuColors.lavender,
-  );
+        if (a['status'] == 'accepted') ...[
+          Text(
+            a['spec']['unit'] == null
+                ? reported
+                : '$reported · ${orderUnit(context, a['spec']['unit'], plural: count.total != 1)}',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          if (count.complete)
+            Text(
+              t('workFinish'),
+              style: const TextStyle(
+                color: KoottuColors.green,
+                fontWeight: FontWeight.bold,
+              ),
+            )
+          else if (active && queueKnown && !count.needsRefresh)
+            Text(units('workLeft', count.remaining)),
+          if (count.accepted != null && !count.complete)
+            Wrap(
+              spacing: 10,
+              runSpacing: 4,
+              children: [
+                if (count.accepted! > 0)
+                  Text(units('workQuality', count.accepted!)),
+                if (count.awaiting > 0)
+                  Text(units('workAwaiting', count.awaiting)),
+              ],
+            ),
+          if (count.rejected > 0) Text(units('workRejected', count.rejected)),
+          if (count.awaiting > 0 && !count.hasQueue)
+            Text(
+              t('workSent'),
+              style: const TextStyle(
+                color: KoottuColors.green,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+        ] else
+          Text(total, style: Theme.of(context).textTheme.titleMedium),
+        if (count.hasQueue || !queueKnown)
+          Panel(
+            StackList([
+              if (count.local > 0) ...[
+                subheading(context, count.uploading ? 'uploading' : 'queued'),
+                Text(t('workSavedHere')),
+                Text(units('workLocalCount', count.local)),
+              ],
+              if (count.blocked > 0) Text(units('workRetry', count.blocked)),
+              if (count.needsRefresh || !queueKnown) Text(t('workUnconfirmed')),
+              Wrap(
+                spacing: 6,
+                children: [
+                  if (count.canRetry || count.needsRefresh || !queueKnown)
+                    TextButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () => act(() => api.synchronize(retryFailed: true)),
+                      icon: const Icon(Icons.sync),
+                      label: Text(t('syncNow')),
+                    ),
+                  TextButton(
+                    onPressed: () => context.push('/sync'),
+                    child: Text(t('sync')),
+                  ),
+                ],
+              ),
+            ], gap: 3),
+            color: KoottuColors.honey,
+            padding: const EdgeInsets.all(10),
+          ),
+        if (active && a['change_pending'] == true)
+          Notice(t('change_requires_work_review')),
+        if (a['order_status'] == 'in_production' && a['sample_issue'] != null)
+          Notice("${t('sampleReview')} · ${t('needsAttention')}"),
+        if (simple && a['status'] == 'accepted')
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: Text(t('workDetails')),
+            children: [details],
+          )
+        else
+          details,
+        if (a['status'] == 'proposed' && active)
+          Wrap(
+            spacing: 7,
+            children: [
+              if (a['change_pending'] != true && a['order_status'] != 'paused')
+                FilledButton(
+                  onPressed: busy
+                      ? null
+                      : () => act(() => response(a, 'accept')),
+                  child: Text(t('accept')),
+                ),
+              for (final d in ['decline', 'counter'])
+                OutlinedButton(
+                  onPressed: busy ? null : () => act(() => response(a, d)),
+                  child: Text(t(d)),
+                ),
+            ],
+          ),
+        if (canUpdate)
+          ActionButton(
+            'updateProgress',
+            Icons.add_task_rounded,
+            busy || !queueKnown || count.needsRefresh
+                ? null
+                : () => update(a, count),
+          ),
+        if (simple && queueKnown && !count.needsRefresh && active)
+          ReadAloud(
+            '$title. $total. ${a['status'] == 'accepted' ? '$reported. ${units("workLeft", count.remaining)}.' : t(a['status'])} ${t("due")} $dueLabel',
+          ),
+      ], gap: 9),
+      key: ValueKey(a['id']),
+    );
+  }
+
   Widget earnings(bool detail) => Load('/members/me/accounts', (v) {
     final approved = money(v['approved_paise'], api.language),
         paid = money(v['paid_paise'], api.language),
@@ -216,10 +295,22 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
     return Panel(
       StackList([
         subheading(context, 'myEarnings'),
+        if (detail && v['lines'].isEmpty)
+          const WorkflowArt(ArtScene.earnings, height: 88),
+        Text(
+          t('outstanding'),
+          style: const TextStyle(color: KoottuColors.muted),
+        ),
+        Text(balance, style: Theme.of(context).textTheme.headlineMedium),
         figure(context, t('approvedEarnings'), approved),
         figure(context, t('confirmedPaid'), paid),
-        figure(context, t('outstanding'), balance),
         ReadAloud(speech, label: 'hearAccount'),
+        if (!detail)
+          TextButton.icon(
+            onPressed: () => context.go('/member/earnings'),
+            icon: const Icon(Icons.account_balance_wallet_outlined),
+            label: Text(t('breakdown')),
+          ),
         if (detail) ...[
           const Divider(),
           linkCard(
@@ -292,8 +383,208 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
       ]),
     );
   }, epoch: epoch);
+  Widget work(Json v, List<Json> queue, bool queueKnown) {
+    final c = context;
+    final home = widget.tab == 'home';
+    final items = List<Json>.from(v['items']);
+    final focus = home || GoRouter.maybeOf(c) == null
+        ? null
+        : GoRouterState.of(c).uri.queryParameters['order'];
+    final today = DateTime.now()
+        .toUtc()
+        .add(const Duration(hours: 5, minutes: 30))
+        .toIso8601String()
+        .substring(0, 10);
+    final events = <String, List<Json>>{};
+    for (final item in queue) {
+      final id = item['progress']?['assignment_id'];
+      if (id is String) (events[id] ??= []).add(item);
+    }
+    final counts = {
+      for (final a in items)
+        a['id']: WorkCounts(a, events[a['id']] ?? const []),
+    };
+    bool open(Json a) => activeAssignment(a) && !counts[a['id']]!.complete;
+    int priority(Json a) {
+      final count = counts[a['id']]!;
+      if (count.canRetry || count.needsRefresh) return 0;
+      if (!open(a)) return 3;
+      if (count.remaining == 0 ||
+          a['order_status'] == 'paused' ||
+          a['change_pending'] == true ||
+          a['sample_issue'] != null) {
+        return 2;
+      }
+      return 1;
+    }
+
+    items.sort((a, b) {
+      if (focus != null &&
+          (a['order_id'] == focus) != (b['order_id'] == focus)) {
+        return a['order_id'] == focus ? -1 : 1;
+      }
+      final rank = priority(a).compareTo(priority(b));
+      if (rank != 0) return rank;
+      final byDue = (a['due'] as String).compareTo(b['due']);
+      if (byDue != 0) return priority(a) == 3 ? -byDue : byDue;
+      return (a['id'] as String).compareTo(b['id']);
+    });
+    final visible = home
+        ? items
+              .where((a) => priority(a) != 3)
+              .take(api.simpleMode ? 1 : 3)
+              .toList()
+        : items;
+    final active = items.where(open);
+    final summary = t('workDueSummary')
+        .replaceAll(
+          '{today}',
+          '${active.where((a) => a["due"] == today).length}',
+        )
+        .replaceAll(
+          '{late}',
+          '${active.where((a) => (a["due"] as String).compareTo(today) < 0).length}',
+        );
+    return StackList([
+      if (!home)
+        linkCard(
+          c,
+          t('workProfile'),
+          '',
+          Icons.badge_outlined,
+          () => c.push('/member/profile'),
+        )
+      else
+        DashboardGreeting(api.me?['profile']['name'] ?? '', summary),
+      if (!queueKnown && items.isNotEmpty)
+        Notice(t('workUnconfirmed'), error: true),
+      for (final ch
+          in List<Json>.from(v['changes'])..sort((a, b) {
+            if (focus != null &&
+                (a['order_id'] == focus) != (b['order_id'] == focus)) {
+              return a['order_id'] == focus ? -1 : 1;
+            }
+            return (a['own_decision'] == null ? 0 : 1).compareTo(
+              b['own_decision'] == null ? 0 : 1,
+            );
+          }))
+        if (!home || ch['own_decision'] == null)
+          Panel(
+            StackList([
+              subheading(c, 'changeRipple'),
+              if (ch['order_title'] != null)
+                Text(
+                  ch['order_title'],
+                  style: Theme.of(c).textTheme.titleMedium,
+                ),
+              Text(ch['request']),
+              figure(c, t('extraLabour'), money(ch['labour_per_unit_paise'])),
+              if (ch['my_estimated_extra_paise'] != null)
+                figure(
+                  c,
+                  t('myExtraEstimate'),
+                  money(ch['my_estimated_extra_paise']),
+                ),
+              figure(c, t('due'), ch['revised_due']),
+              if (ch['own_decision'] == null)
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final decision in ['approve', 'decline'])
+                      OutlinedButton(
+                        onPressed: () => act(() async {
+                          final generation = api.generation;
+                          if (await confirmDialog(
+                                c,
+                                decision,
+                                [
+                                  ch['order_title'],
+                                  ch['request'],
+                                ].whereType<String>().join('\n'),
+                              ) &&
+                              mounted &&
+                              api.generation == generation) {
+                            await api.request(
+                              'POST',
+                              '/changes/${ch['id']}/approve',
+                              body: {
+                                'revision': ch['revision'],
+                                'decision': decision,
+                              },
+                            );
+                          }
+                        }),
+                        child: Text(t(decision)),
+                      ),
+                  ],
+                )
+              else
+                Text(t(ch['own_decision']['decision'])),
+            ]),
+            color: KoottuColors.honey,
+          ),
+
+      if (visible.isEmpty)
+        Panel(
+          StackList([
+            const WorkflowArt(ArtScene.work, height: 88),
+            Text(
+              t(items.isEmpty ? 'emptyWork' : 'workNoCurrent'),
+              textAlign: TextAlign.center,
+            ),
+          ]),
+        ),
+      for (final a in visible)
+        assignment(a, counts[a['id']]!, today, queueKnown),
+      if (home && items.length > visible.length)
+        OutlinedButton.icon(
+          onPressed: () => c.go('/member/work'),
+          icon: const Icon(Icons.work_outline),
+          label: Text(t('workAll')),
+        ),
+      if (home) earnings(false),
+      if (!api.simpleMode || !home)
+        ActionButton(
+          'myAvailability',
+          Icons.event_available,
+          () => act(() async {
+            final generation = api.generation;
+            final v = await edit(c, 'myAvailability', [
+              const Input('day', 'date', kind: 'date'),
+              const Input(
+                'capacity',
+                'dailyCapacity',
+                kind: 'int',
+                max: 1000000000000,
+              ),
+              Input(
+                'skill',
+                'operation',
+                choices: {
+                  for (final k in api.me?['steps'] as List? ?? []) k: t(k),
+                },
+              ),
+            ]);
+            if (v != null && mounted && generation == api.generation) {
+              await api.request(
+                'POST',
+                '/me/availability',
+                body: {
+                  'day': v['day'],
+                  'capacity': v['capacity'],
+                  'skills': [v['skill']],
+                },
+              );
+            }
+          }),
+          color: KoottuColors.plum,
+        ),
+    ]);
+  }
+
   @override
   Widget build(BuildContext c) {
+    final session = ref.watch(sessionProvider);
     final tab = widget.tab;
     final idx = ['home', 'work', 'earnings', 'support'].indexOf(tab);
     final content = tab == 'earnings'
@@ -310,107 +601,22 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
           ])
         : Load(
             '/me/work',
-            (v) => StackList([
-              if (tab == 'work')
-                linkCard(
-                  c,
-                  t('workProfile'),
-                  '',
-                  Icons.badge_outlined,
-                  () => c.push('/member/profile'),
-                ),
-              if (tab == 'home')
-                DashboardGreeting(
-                  api.me?['profile']['name'] ?? '',
-                  t('todayWork'),
-                ),
-              if (v['items'].isEmpty) Notice(t('emptyWork')),
-              for (final a in (v['items'] as List).reversed) assignment(a),
-              for (final ch in v['changes'])
-                Panel(
-                  StackList([
-                    subheading(c, 'changeRipple'),
-                    Text(ch['request']),
-                    figure(
-                      c,
-                      t('extraLabour'),
-                      money(ch['labour_per_unit_paise']),
-                    ),
-                    if (ch['my_estimated_extra_paise'] != null)
-                      figure(
-                        c,
-                        t('myExtraEstimate'),
-                        money(ch['my_estimated_extra_paise']),
-                      ),
-                    figure(c, t('due'), ch['revised_due']),
-                    if (ch['own_decision'] == null)
-                      Wrap(
-                        spacing: 8,
-                        children: [
-                          for (final decision in ['approve', 'decline'])
-                            OutlinedButton(
-                              onPressed: () => act(() async {
-                                if (await confirmDialog(
-                                  c,
-                                  decision,
-                                  ch['request'],
-                                )) {
-                                  await api.request(
-                                    'POST',
-                                    '/changes/${ch['id']}/approve',
-                                    body: {
-                                      'revision': ch['revision'],
-                                      'decision': decision,
-                                    },
-                                  );
-                                }
-                              }),
-                              child: Text(t(decision)),
-                            ),
-                        ],
-                      )
-                    else
-                      Text(t(ch['own_decision']['decision'])),
-                  ]),
-                  color: KoottuColors.honey,
-                ),
-              if (tab == 'home') earnings(false),
-              ActionButton(
-                'myAvailability',
-                Icons.event_available,
-                () => act(() async {
-                  final v = await edit(c, 'myAvailability', [
-                    const Input('day', 'date', kind: 'date'),
-                    const Input(
-                      'capacity',
-                      'dailyCapacity',
-                      kind: 'int',
-                      max: 1000000000000,
-                    ),
-                    Input(
-                      'skill',
-                      'operation',
-                      choices: {
-                        for (final k in api.me?['steps'] as List? ?? [])
-                          k: t(k),
-                      },
-                    ),
-                  ]);
-                  if (v != null) {
-                    await api.request(
-                      'POST',
-                      '/me/availability',
-                      body: {
-                        'day': v['day'],
-                        'capacity': v['capacity'],
-                        'skills': [v['skill']],
-                      },
-                    );
-                  }
-                }),
-                color: KoottuColors.plum,
-              ),
-            ]),
+            (v) => v['items'].isEmpty
+                ? work(v, const [], true)
+                : FutureBuilder<List<Json>>(
+                    key: ValueKey(session.generation),
+                    future: session.queue(),
+                    builder: (_, snapshot) {
+                      if (!snapshot.hasData && !snapshot.hasError) {
+                        return const LinearProgressIndicator();
+                      }
+                      return work(
+                        v,
+                        snapshot.data ?? const [],
+                        snapshot.hasData,
+                      );
+                    },
+                  ),
             epoch: epoch,
           );
     return PageFrame(

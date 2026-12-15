@@ -93,6 +93,9 @@ def exercise(playwright, fixture, profile, chromium, proxy):
         see(page, labels["confirmProgress"])
         click(page, labels["confirm"])
         see(page, labels["queued"])
+        assert "/member/home" in page.url
+        see(page, labels["syncNow"])
+        see(page, labels["workSavedHere"])
         assert not attempts
         verify(engine)
         print("Offline progress queued locally", flush=True)

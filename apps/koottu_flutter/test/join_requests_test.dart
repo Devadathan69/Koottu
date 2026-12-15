@@ -32,7 +32,7 @@ class _Leader extends Session {
 
   @override
   Future<Json> read(String path) async {
-    if (path == '/orders?view=active&limit=2') return {'items': []};
+    if (path == '/leader/dashboard') return {'items': []};
     final team = path == '/team';
     if (!team && path != '/me/tasks?view=active') {
       throw StateError('Unexpected read $path');

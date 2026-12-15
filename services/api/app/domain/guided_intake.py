@@ -184,6 +184,7 @@ def specification(review):
         "price_status": a["price_status"],
         "price_paise": a["price_paise"],
         "sample_decided": "sample_required" in a,
+        **({"due_time": a["due_time"]} if "due_time" in a else {}),
     }
 
 

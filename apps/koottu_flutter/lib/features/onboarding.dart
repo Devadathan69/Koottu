@@ -125,6 +125,7 @@ class Welcome extends ConsumerWidget {
           role: role,
           onTap: () => choose(role),
         ),
+      const SimpleModeControl(compact: true),
       if (developerDemo && ref.watch(sessionProvider).demo)
         Text(tr(context, 'syntheticDemo'), style: entryBody),
     ], gap: 10);

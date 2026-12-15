@@ -8,7 +8,7 @@ from .. import db as d, schemas as s
 from ..context import get, post
 from ..adapters import invite_email
 from ..adapters.verified_buyer import verify
-from ..domain import join_requests
+from ..domain import dashboard, join_requests
 from ..domain.availability import confirmed_slots
 from ..domain.membership import revoke_pending, withdraw_offers
 from ..receipts import seal
@@ -71,6 +71,11 @@ def edit_business_type(c, b):
         d.update(c.db, d.groups, c.group, business_type=b.business_type)
         c.emit(c.group, c.group, "group_business_type_updated")
     return {"business_type": b.business_type}
+
+
+@get("/leader/dashboard", "leader")
+def leader_dashboard(c):
+    return dashboard.overview(c)
 
 
 @get("/team", "leader", "operator")
@@ -229,6 +234,26 @@ def policy(c, b):
     return {"id": rid}
 
 
+def task_titles(c, items):
+    """Only attach order names that the current viewer can see in their own work."""
+    ids = {row["order_id"] for row in items if row["order_id"]
+           and row["kind"] != "daily_leader_digest"}
+    if not ids or c.role not in ("leader", "member"):
+        return {}
+    orders = d.orders.c
+    titles = sa.select(orders.id, orders.title).where(
+        orders.group_id == c.group, orders.id.in_(ids)
+    )
+    if c.role == "member":
+        offers = d.assignments.c
+        titles = titles.where(sa.exists().where(
+            offers.group_id == c.group, offers.member_id == c.user,
+            offers.order_id == orders.id, offers.revision == orders.revision,
+            offers.status.in_(("proposed", "accepted")),
+        ))
+    return dict(c.db.execute(titles).all())
+
+
 @get("/me/tasks", "leader", "member", "operator")
 def tasks(c):
     table = d.tasks
@@ -268,11 +293,14 @@ def tasks(c):
             sa.select(table.c.kind, sa.func.count()).where(*scope, active).group_by(table.c.kind)
         ).all()
     )
+    names = task_titles(c, items)
     for item in items:
         if item["kind"] == "daily_leader_digest":
             item["summary"] = {
                 kind: count for kind, count in grouped.items() if kind != "daily_leader_digest"
             }
+        elif item["order_id"] in names:
+            item["order_title"] = names[item["order_id"]]
     return {
         "items": items,
         "join_requests": requests if view != "history" and not after else [],
@@ -285,10 +313,13 @@ def tasks(c):
 def notification_task(c):
     """Resolve one tapped notification without paging or acknowledging the task."""
     task = c.local(d.tasks, c.params["tid"], assignee_id=c.user)
-    return {
+    reply = {
         key: task[key]
         for key in ("id", "assignee_id", "group_id", "kind", "status", "order_id")
     }
+    if c.role == "member" and task["order_id"] in task_titles(c, [task]):
+        reply["focus_work"] = True
+    return reply
 
 
 @post("/tasks/{tid}/acknowledge", s.Body, "leader", "member", "operator")

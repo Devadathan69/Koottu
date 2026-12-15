@@ -14,7 +14,13 @@ import 'voice.dart';
 class GuidedIntake extends ConsumerStatefulWidget {
   final Json saved;
   final ValueChanged<Json> openManual;
-  const GuidedIntake(this.saved, {required this.openManual, super.key});
+  final VoidCallback openVoice;
+  const GuidedIntake(
+    this.saved, {
+    required this.openManual,
+    required this.openVoice,
+    super.key,
+  });
 
   @override
   ConsumerState<GuidedIntake> createState() => _GuidedIntakeState();
@@ -362,6 +368,119 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
     scrollToQuestion();
   }
 
+  Future<void> chooseBuyer(IntakeQuestion q) async {
+    // Fetch only after a leader requests this list. It is not stored in
+    // Session.read's offline cache. No searches or phone numbers enter a URL.
+    final response = await api.request('GET', '/orders/intake/customers');
+    bool current() => active && api.role == 'leader' && q == question;
+    if (!mounted || !current() || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    final records = (response['items'] as List? ?? [])
+        .whereType<Json>()
+        .where(
+          (b) =>
+              questionByField[AnswerField.buyer]!.accepts(b['name']) &&
+              questionByField[AnswerField.contact]!.accepts(b['email']),
+        )
+        .toList();
+    var query = '';
+    final selected = await showModalBottomSheet<Json>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      constraints: const BoxConstraints(maxWidth: 540),
+      builder: (c) => ListenableBuilder(
+        listenable: api,
+        builder: (c, _) => !current()
+            ? const SizedBox.shrink()
+            : StatefulBuilder(
+                builder: (c, update) {
+                  final matches = records.where(
+                    (b) => '${b['name']} ${b['email']}'.toLowerCase().contains(
+                      query,
+                    ),
+                  );
+                  return SafeArea(
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        bottom: MediaQuery.viewInsetsOf(c).bottom,
+                      ),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: MediaQuery.sizeOf(c).height * .72,
+                        ),
+                        child: ListView(
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                          children: [
+                            heading(c, 'startRecentBuyers'),
+                            const SizedBox(height: 16),
+                            if (records.isEmpty)
+                              Text(tr(c, 'startNoBuyers'))
+                            else ...[
+                              TextField(
+                                decoration: InputDecoration(
+                                  prefixIcon: const Icon(Icons.search),
+                                  labelText: tr(c, 'startBuyerSearch'),
+                                ),
+                                onChanged: (s) => update(
+                                  () => query = normalizeDigits(
+                                    s.trim().toLowerCase(),
+                                  ),
+                                ),
+                              ),
+                              if (matches.isEmpty)
+                                Text(tr(c, 'startBuyerEmpty')),
+                              for (final b in matches)
+                                ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text(b['name']),
+                                  subtitle: Text(b['email']),
+                                  trailing: const Icon(Icons.chevron_right),
+                                  onTap: () => Navigator.pop(c, b),
+                                ),
+                            ],
+                            TextButton(
+                              onPressed: () => Navigator.pop(c),
+                              child: Text(tr(c, 'cancel')),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+      ),
+    );
+    if (selected == null || !mounted || !current()) return;
+    final name = selected['name'] as String,
+        contact = selected['email'] as String;
+    if (!await confirmDialog(context, 'startChooseBuyer', '$name\n$contact') ||
+        !current()) {
+      return;
+    }
+    setState(() {
+      writeAnswer(AnswerField.buyer, name);
+      writeAnswer(AnswerField.contact, contact);
+      draft.unfinished.remove('buyer_email');
+      draft.turns.add({
+        'readback': [
+          {'field': 'buyer_name', 'value': name},
+          {'field': 'buyer_email', 'value': contact},
+        ],
+      });
+      draft.editing = null;
+      draft.composerChoice = null;
+      reply.clear();
+      changeComposer(q);
+    });
+    await save();
+    scrollToQuestion();
+  }
+
   Future<void> correction(bool accept) async {
     final item = draft.corrections.first;
     final field = AnswerField.fromKey(item['field'])!;
@@ -605,6 +724,7 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
   );
 
   Widget businessPicker() => StackList([
+    const WorkflowArt(ArtScene.orders, height: 80),
     heading(context, 'businessType'),
     if (groupDefault != null)
       Text(
@@ -630,6 +750,11 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
           : () => act(() => chooseBusiness(selected!)),
     ),
     ...feedback,
+    OutlinedButton.icon(
+      onPressed: busy ? null : widget.openVoice,
+      icon: const Icon(Icons.mic_none_rounded),
+      label: Text(text('voiceOrder')),
+    ),
     TextButton(
       onPressed: busy ? null : () => act(manual),
       child: Text(text('intakeEnterManually')),
@@ -807,6 +932,12 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
     },
     key: ValueKey(q.field),
     inline: (microphone, status, capturing) => StackList([
+      if (q.field == AnswerField.buyer && draft.answers['buyer_email'] == null)
+        OutlinedButton.icon(
+          onPressed: busy || capturing ? null : () => act(() => chooseBuyer(q)),
+          icon: const Icon(Icons.history_rounded),
+          label: Text(text('startRecentBuyers')),
+        ),
       if (q.quickReplies(draft.business!).isNotEmpty ||
           !q.required ||
           q.kind == AnswerKind.date)
@@ -925,6 +1056,11 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
               ],
               if (q != null && draft.corrections.isEmpty) ...[
                 bubble(text(q.message(draft.business!))),
+                if (api.simpleMode)
+                  ReadAloud(
+                    text(q.message(draft.business!)),
+                    key: ValueKey(q.field),
+                  ),
                 if (draft.editing != null && draft.answered(q))
                   bubble(
                     '${text("intakeCurrentAnswer")} · ${display(q.field, draft.answers[q.field.key])}',

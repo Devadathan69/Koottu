@@ -10,17 +10,28 @@ import '../shared/forms.dart';
 import 'voice.dart';
 import 'guided_intake.dart';
 import 'intake_attachment.dart';
+import 'order_starter.dart';
 
 class Intake extends ConsumerWidget {
-  const Intake({super.key});
+  final bool voiceFirst;
+  final String? repeatOrder;
+  const Intake({this.voiceFirst = false, this.repeatOrder, super.key});
   @override
   Widget build(BuildContext context, WidgetRef ref) => _IntakeEntry(
-    key: ValueKey(ref.watch(sessionProvider.select((s) => s.generation))),
+    key: ValueKey((
+      ref.watch(sessionProvider.select((s) => s.generation)),
+      voiceFirst,
+      repeatOrder,
+    )),
+    voiceFirst: voiceFirst,
+    repeatOrder: repeatOrder,
   );
 }
 
 class _IntakeEntry extends ConsumerStatefulWidget {
-  const _IntakeEntry({super.key});
+  final bool voiceFirst;
+  final String? repeatOrder;
+  const _IntakeEntry({required this.voiceFirst, this.repeatOrder, super.key});
   @override
   ConsumerState<_IntakeEntry> createState() => _IntakeEntryState();
 }
@@ -28,6 +39,9 @@ class _IntakeEntry extends ConsumerStatefulWidget {
 class _IntakeEntryState extends ConsumerState<_IntakeEntry> {
   late Future<Json> draft = ref.read(sessionProvider).draft('order');
   Json? manual;
+  Json? started;
+  bool resume = false;
+  bool voicePicked = false;
 
   @override
   Widget build(BuildContext context) => FutureBuilder<Json>(
@@ -51,7 +65,34 @@ class _IntakeEntryState extends ConsumerState<_IntakeEntry> {
       if (!snapshot.hasData) {
         return const PageFrame('newOrder', LinearProgressIndicator());
       }
-      final saved = manual ?? snapshot.requireData;
+      final saved = manual ?? started ?? snapshot.requireData;
+      final opening = saved['mode'] == 'opening';
+      final repeat = widget.repeatOrder;
+      final shortcut =
+          voicePicked || !resume && (widget.voiceFirst || repeat != null);
+      if (manual == null && started == null && (shortcut || opening)) {
+        if (saved.isNotEmpty && (!opening || (repeat != null && !resume))) {
+          // This includes submissions whose server acknowledgement was lost.
+          // A shortcut must never replace an existing draft or its retry key.
+          return PageFrame(
+            'newOrder',
+            StackList([
+              heading(c, 'startDraftFound'),
+              Text(tr(c, 'startDraftHint')),
+              ActionButton(
+                'startResume',
+                Icons.edit_note_rounded,
+                () => setState(() => resume = true),
+              ),
+            ]),
+          );
+        }
+        return OrderStarter(
+          repeat: resume ? null : repeat,
+          saved: saved,
+          onStart: (value) => setState(() => started = value),
+        );
+      }
       final useManual =
           saved['mode'] == 'manual' ||
           saved['order'] != null ||
@@ -61,6 +102,7 @@ class _IntakeEntryState extends ConsumerState<_IntakeEntry> {
           : GuidedIntake(
               saved,
               openManual: (value) => setState(() => manual = value),
+              openVoice: () => setState(() => voicePicked = true),
             );
     },
   );

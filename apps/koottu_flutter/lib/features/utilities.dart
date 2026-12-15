@@ -121,6 +121,127 @@ class _UtilitiesState extends ConsumerState<Utilities> with ApiActions {
     );
   }
 
+  Widget reminder(Json task, Session session) {
+    final kind = task['kind'] as String;
+    final headline = t(kind) == kind ? t('taskUnknown') : t(kind);
+    final order = task['order_title'] as String?;
+    final note = task['status'] == 'done';
+    final DateTime? due = DateTime.tryParse(task['due_at']?.toString() ?? '');
+    final late =
+        !note &&
+        (task['status'] == 'overdue' ||
+            (due != null && due.isBefore(DateTime.now())));
+    final location = taskDestination(session.role, task);
+    final destination = switch (location) {
+      '/leader/team' => 'taskTeam',
+      '/member/earnings' => 'myEarnings',
+      '/consent' => 'taskCurrent',
+      String route when route.startsWith('/member/work') => 'myWork',
+      String route when route.endsWith('/accounts') => 'payments',
+      String route when route.endsWith('/changes') => 'flowReviewChange',
+      String route when route.startsWith('/orders/') => 'taskOrder',
+      _ => 'open',
+    };
+    final accent = late
+        ? KoottuColors.amber
+        : session.role == 'member'
+        ? KoottuColors.plum
+        : KoottuColors.green;
+    String? reviewTime;
+    if (!note && due != null) {
+      // This is the reminder deadline, not the order's delivery date.
+      final at = due.toLocal();
+      final local = MaterialLocalizations.of(context);
+      final clock = local.formatTimeOfDay(
+        TimeOfDay.fromDateTime(at),
+        alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+      );
+      reviewTime = t(
+        late ? 'taskReminderLate' : 'taskReminderAt',
+      ).replaceAll('{time}', '${local.formatMediumDate(at)} · $clock');
+    }
+    return Panel(
+      StackList([
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              note
+                  ? Icons.task_alt_rounded
+                  : late
+                  ? Icons.alarm_rounded
+                  : Icons.notifications_none_rounded,
+              color: accent,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    headline,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  if (order != null && order.isNotEmpty)
+                    Text(order, style: Theme.of(context).textTheme.bodyLarge),
+                  if (reviewTime != null)
+                    Text(
+                      reviewTime,
+                      style: TextStyle(
+                        color: accent,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        if (task['summary'] != null)
+          for (final e in (task['summary'] as Map).entries)
+            figure(
+              context,
+              t(e.key) == e.key ? t('taskUnknown') : t(e.key),
+              e.value,
+            ),
+        if (session.simpleMode && !note)
+          ReadAloud(
+            [
+              headline,
+              ?reviewTime,
+              if (location != null) t(destination),
+            ].join('. '),
+          ),
+        Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (location != null)
+              FilledButton.tonalIcon(
+                onPressed: () => context.push(location),
+                icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                label: Text(t(destination)),
+              ),
+            if (!note)
+              TextButton(
+                onPressed: busy
+                    ? null
+                    : () => act(() async {
+                        await api.request(
+                          'POST',
+                          '/tasks/${task['id']}/acknowledge',
+                          body: {},
+                        );
+                      }),
+                child: Text(t('acknowledge')),
+              ),
+          ],
+        ),
+      ], gap: 9),
+    );
+  }
+
   @override
   Widget build(BuildContext c) {
     final p = widget.page;
@@ -159,36 +280,25 @@ class _UtilitiesState extends ConsumerState<Utilities> with ApiActions {
           path,
           (v) => StackList([
             figure(c, t('staffTasks'), v['active_count']),
-            if (v['items'].isEmpty) Notice(t('emptyTasks')),
-            for (final task in v['items'])
+            if (v['items'].isEmpty)
               Panel(
                 StackList([
-                  subheading(c, task['kind']),
+                  const WorkflowArt(ArtScene.inbox),
                   Text(
-                    '${t(task['status'])} · ${task['due_at'].toString().split('T').first}',
+                    t(taskView == 'active' ? 'emptyTasks' : 'taskHistoryEmpty'),
+                    style: Theme.of(c).textTheme.titleMedium,
+                    textAlign: TextAlign.center,
                   ),
-                  if (task['summary'] != null)
-                    for (final e in (task['summary'] as Map).entries)
-                      figure(c, t(e.key), e.value),
-                  if (taskDestination(session.role, task)
-                      case final String location)
-                    TextButton(
-                      onPressed: () => c.push(location),
-                      child: Text(t('open')),
-                    ),
-                  if (task['status'] != 'done')
-                    TextButton(
-                      onPressed: () => act(() async {
-                        await api.request(
-                          'POST',
-                          '/tasks/${task['id']}/acknowledge',
-                          body: {},
-                        );
-                      }),
-                      child: Text(t('acknowledge')),
-                    ),
                 ]),
-              ),
+              )
+            else ...[
+              if (taskView == 'active')
+                Text(
+                  t('taskDetailsHint'),
+                  style: const TextStyle(color: KoottuColors.muted),
+                ),
+              for (final task in v['items']) reminder(task, session),
+            ],
             if (taskPages.isNotEmpty || v['next_cursor'] != null)
               Wrap(
                 spacing: 8,
@@ -222,7 +332,16 @@ class _UtilitiesState extends ConsumerState<Utilities> with ApiActions {
           else if (!s.hasData)
             const LinearProgressIndicator()
           else if (s.data!.isEmpty)
-            Notice(t('emptyQueue'))
+            Panel(
+              StackList([
+                const WorkflowArt(ArtScene.synced, height: 82),
+                Text(
+                  t('emptyQueue'),
+                  textAlign: TextAlign.center,
+                  style: Theme.of(c).textTheme.titleMedium,
+                ),
+              ]),
+            )
           else
             for (final i in s.data!)
               Panel(
@@ -272,8 +391,12 @@ class _UtilitiesState extends ConsumerState<Utilities> with ApiActions {
             ],
           ),
         ),
+        const SimpleModeControl(),
+        if (session.simpleMode && session.token != null)
+          ReadAloud(t('simpleSpokenHelp'), label: 'simpleGuide'),
         if (session.token != null) ...[
-          ReadAloud(t('welcome'), label: 'audioPreview'),
+          if (!session.simpleMode)
+            ReadAloud(t('welcome'), label: 'audioPreview'),
           if (session.phoneEnabled && !session.demo)
             _LinkMobile(key: ValueKey(session.generation)),
           if (group != null)

@@ -11,6 +11,8 @@ import '../core/theme.dart';
 import '../shared/forms.dart';
 import '../shared/ui.dart';
 import 'experience.dart';
+import 'order_flow.dart';
+import 'voice.dart';
 
 // 0.1 × 3 must be sent as 0.3. A floating-point product with extra
 // decimal places is rejected before the API can check the sample.
@@ -452,8 +454,15 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
       'closed',
     ].contains(o['status']);
     return StackList([
-      subheading(context, 'allocate'),
       if (held) Notice(t('change_requires_work_review')),
+      for (final p in o['progress'])
+        if (p['revision'] == o['revision'] &&
+            o['status'] == 'in_production' &&
+            p['delta'] > p['accepted'] + p['rejected'])
+          inspection(o, p),
+      subheading(context, 'allocate'),
+      if (allocatable)
+        button('proposeWork', Icons.group_add_outlined, () => offer(o)),
       if (allocatable)
         button(
           'splitBatch',
@@ -474,6 +483,8 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
       for (final a in o['assignments'])
         Panel(
           StackList([
+            if (o['member_names']?[a['member_id']] != null)
+              Text(o['member_names'][a['member_id']]),
             Text(
               '${t(a['operation'])} · ${orderQuantity(context, a['quantity'], o['spec']['fields']['unit'])}',
               style: Theme.of(context).textTheme.titleMedium,
@@ -481,8 +492,6 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
             Text('${t(a['status'])} · ${a['due']} · ${money(a['rate_paise'])}'),
           ], gap: 2),
         ),
-      if (allocatable)
-        button('proposeWork', Icons.group_add_outlined, () => offer(o)),
       if (canSample && o['sample_issue'] == 'buyer_rejected_sample')
         Notice("${t('sampleReview')} · ${t('buyer')} · ${t('declined')}"),
       if (canSample)
@@ -530,11 +539,6 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
               ),
           ], gap: 3),
         ),
-      for (final p in o['progress'])
-        if (p['revision'] == o['revision'] &&
-            o['status'] == 'in_production' &&
-            p['delta'] > p['accepted'] + p['rejected'])
-          inspection(o, p),
     ]);
   }
 
@@ -820,8 +824,16 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
       .replaceFirst('{from}', receipt['from_revision'].toString())
       .replaceFirst('{to}', receipt['to_revision'].toString());
 
+  bool reviewedChange(Json o, Json change) => (o['approvals'] as List).any(
+    (row) =>
+        row['subject'] == 'change' &&
+        row['subject_id'] == change['id'] &&
+        row['version'] == change['proposal_version'] &&
+        row['actor_id'] == api.person,
+  );
+
   Widget changes(Json o) => StackList([
-    for (final ch in o['changes'])
+    for (final ch in (o['changes'] as List).reversed)
       Panel(
         StackList([
           subheading(context, 'changeRipple'),
@@ -865,7 +877,16 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
             for (final a in o['approvals'])
               if (a['subject_id'] == ch['id'] &&
                   a['version'] == ch['proposal_version'])
-                Text('${t(a['decision'])} · ${a['actor_id']}'),
+                figure(
+                  context,
+                  o['member_names']?[a['actor_id']] ??
+                      t(
+                        (ch['required'] as List? ?? []).contains(a['actor_id'])
+                            ? 'leader'
+                            : 'buyer',
+                      ),
+                  t(a['decision'] == 'approve' ? 'approved' : 'declined'),
+                ),
           ],
           if (ch['status'] == 'declined_pending_review')
             button(
@@ -954,18 +975,28 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
               ]),
             ),
           if (ch['status'] == 'awaiting_approval') ...[
-            button('approveGroup', Icons.check, () async {
-              if (await confirmDialog(context, 'approveGroup', ch['request'])) {
-                await api.request(
-                  'POST',
-                  '/changes/${ch['id']}/approve',
-                  body: {
-                    'revision': ch['proposal_version'],
-                    'decision': 'approve',
-                  },
-                );
-              }
-            }),
+            if (reviewedChange(o, ch))
+              Notice(t('flowChangeWaiting'))
+            else if ((ch['required'] as List?)?.contains(api.person) ?? true)
+              button('approveGroup', Icons.check, () async {
+                final generation = api.generation;
+                if (await confirmDialog(
+                      context,
+                      'approveGroup',
+                      ch['request'],
+                    ) &&
+                    mounted &&
+                    api.generation == generation) {
+                  await api.request(
+                    'POST',
+                    '/changes/${ch['id']}/approve',
+                    body: {
+                      'revision': ch['proposal_version'],
+                      'decision': 'approve',
+                    },
+                  );
+                }
+              }),
             button(
               'buyerLink',
               Icons.link,
@@ -1035,120 +1066,224 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
         ]),
       ),
   ]);
-  bool hasOpenChange(Json order) => (order['changes'] as List).any(
-    (change) => const [
-      'investigating',
-      'awaiting_approval',
-      'approved',
-      'declined_pending_review',
-    ].contains(change['status']),
-  );
+  bool hasOpenChange(Json order) => OrderFlow.hasOpenChange(order);
+
+  Future<void> startDraft(Json o) async {
+    final generation = api.generation;
+    final id = widget.id;
+    final current = await api.draft('order');
+    if (!mounted || api.generation != generation || widget.id != id) return;
+    // Do not replace an unfinished or queued draft belonging to another order.
+    if (current.isEmpty) {
+      await api.saveDraft('order', {
+        'title': o['title'],
+        'source': o['source'],
+        'order': id,
+        'version': o['version'],
+      });
+    } else if (current['order'] != id) {
+      throw const ApiIssue('flowSavedDraft', 409);
+    }
+    if (mounted && api.generation == generation && widget.id == id) {
+      context.push('/orders/new');
+    }
+  }
+
+  void proceed(Json o, OrderDestination destination) {
+    if (busy) return;
+    switch (destination) {
+      case OrderDestination.draft:
+        act(() => startDraft(o));
+      case OrderDestination.repeat:
+        context.push(
+          Uri(
+            path: '/orders/new',
+            queryParameters: {'repeat': widget.id},
+          ).toString(),
+        );
+      default:
+        context.push('$path/${destination.name}');
+    }
+  }
+
+  Widget tools(Json o, OrderFlow? flow) {
+    final c = context;
+    final hasSpec = o['spec']?['fields'] != null;
+    return StackList([
+      if (hasSpec) ...[
+        for (final item in [
+          ('feasibility', 'costFeasibility', Icons.calculate_outlined),
+          ('plan', 'allocate', Icons.groups_outlined),
+          ('production', 'track', Icons.fact_check_outlined),
+          ('changes', 'changeRipple', Icons.change_circle_outlined),
+          ('accounts', 'payments', Icons.account_balance_wallet_outlined),
+        ])
+          linkCard(
+            c,
+            t(item.$2),
+            '',
+            item.$3,
+            () => c.push('$path/${item.$1}'),
+          ),
+        if (flow?.destination != OrderDestination.repeat)
+          OutlinedButton.icon(
+            onPressed: busy ? null : () => proceed(o, OrderDestination.repeat),
+            icon: const Icon(Icons.copy_rounded),
+            label: Text(t('flowRepeat'), textAlign: TextAlign.center),
+          ),
+        OutlinedButton.icon(
+          onPressed: busy ? null : () => act(() => share(o, 'status')),
+          icon: const Icon(Icons.link),
+          label: Text(t('shareStatus'), textAlign: TextAlign.center),
+        ),
+      ],
+      for (final link in o['review_links'] ?? [])
+        if (link['revoked'] != true)
+          TextButton(
+            onPressed: busy
+                ? null
+                : () => act(() async {
+                    final generation = api.generation;
+                    if (await confirmDialog(c, 'revoke', t(link['subject'])) &&
+                        mounted &&
+                        api.generation == generation) {
+                      await api.request(
+                        'POST',
+                        '/review-links/${link['id']}/revoke',
+                        body: {},
+                      );
+                    }
+                  }),
+            child: Text(
+              '${t("revoke")} · ${t(link["subject"])} · v${link["revision"]}',
+            ),
+          ),
+      OutlinedButton.icon(
+        onPressed: busy
+            ? null
+            : () => act(() => assistantTool(c, api, widget.id)),
+        icon: const Icon(Icons.mic_none),
+        label: Text(t('askAgent'), textAlign: TextAlign.center),
+      ),
+    ]);
+  }
+
+  Widget summary(Json order, Json fields, OrderFlow? flow) {
+    final c = context;
+    final quantity = orderQuantity(c, fields['quantity'], fields['unit']);
+    final price = money(
+      order['quote']?['snapshot']?['offered_price_paise'] ??
+          fields['unit_price_paise'],
+      api.language,
+    );
+    final spoken = [
+      order['title'],
+      quantity,
+      '${t('unitPrice')} $price',
+      '${t('due')} ${fields['due']}',
+      if (flow != null) '${t('flowNext')} ${t(flow.label)}',
+    ].join('. ');
+    return Panel(
+      StackList([
+        Row(
+          children: [
+            if (fields['unit'] == 'bag')
+              Image.asset(
+                'assets/bag_v2.png',
+                width: 62,
+                height: 77,
+                excludeFromSemantics: true,
+              )
+            else
+              const Icon(
+                Icons.inventory_2_outlined,
+                size: 38,
+                color: KoottuColors.green,
+              ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: StackList([
+                Text(
+                  fields['product'],
+                  style: Theme.of(c).textTheme.titleMedium,
+                ),
+                Text(quantity),
+                if (fields['finish'] != null) Text(fields['finish']),
+              ], gap: 3),
+            ),
+          ],
+        ),
+        const Divider(height: 1),
+        figure(c, t('unitPrice'), price),
+        figure(c, t('due'), fields['due']),
+        ReadAloud(
+          spoken,
+          key: ValueKey((widget.id, order['version'], api.language)),
+        ),
+      ], gap: 5),
+    );
+  }
 
   @override
-  Widget build(BuildContext c) => PageFrame(
-    'orderDetail',
-    Load(path, (o) {
-      final section = widget.section;
-      final f = o['spec']?['fields'];
-      return StackList([
-        Text(o['title'], style: Theme.of(c).textTheme.headlineMedium),
-        Text('${t(o['status'])} · ${t("specVersion")} ${o['revision']}'),
-        ...feedback,
-        if (section == 'overview') ...[
-          if (f != null)
-            Panel(
-              Row(
-                children: [
-                  if (f['unit'] == 'bag')
-                    Image.asset('assets/bag_v2.png', width: 62, height: 77)
-                  else
-                    const Icon(Icons.inventory_2_outlined, size: 43),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: StackList([
-                      Text(
-                        f['product'],
-                        style: Theme.of(c).textTheme.titleMedium,
-                      ),
-                      Text(
-                        "${orderQuantity(c, f['quantity'], f['unit'])} · ${money(o['quote']?['snapshot']?['offered_price_paise'] ?? f['unit_price_paise'])}",
-                      ),
-                      Text(f['finish']),
-                      Text(f['due']),
-                    ], gap: 3),
-                  ),
-                ],
-              ),
-            ),
-          if (f == null)
-            ActionButton('reviewFields', Icons.edit_note, () async {
-              await api.saveDraft('order', {
-                'title': o['title'],
-                'source': o['source'],
-                'order': o['id'],
-                'version': o['version'],
-              });
-              if (c.mounted) c.push('/orders/new');
-            })
-          else ...[
-            for (final e in [
-              ('feasibility', 'costFeasibility', Icons.calculate_outlined),
-              ('plan', 'allocate', Icons.groups_outlined),
-              ('production', 'track', Icons.fact_check_outlined),
-              ('changes', 'changeRipple', Icons.change_circle_outlined),
-              ('accounts', 'payments', Icons.account_balance_wallet_outlined),
-            ])
-              linkCard(c, t(e.$2), '', e.$3, () => c.push('$path/${e.$1}')),
-          ],
-          if (f != null)
-            button('shareStatus', Icons.link, () => share(o, 'status')),
-          for (final link in o['review_links'] ?? [])
-            if (link['revoked'] != true)
-              TextButton(
-                onPressed: busy
-                    ? null
-                    : () => act(() async {
-                        if (await confirmDialog(
-                          c,
-                          'revoke',
-                          t(link['subject']),
-                        )) {
-                          await api.request(
-                            'POST',
-                            '/review-links/${link['id']}/revoke',
-                            body: {},
-                          );
-                        }
-                      }),
-                child: Text(
-                  '${t("revoke")} · ${t(link["subject"])} · v${link["revision"]}',
-                ),
-              ),
-          button(
-            'askAgent',
-            Icons.mic_none,
-            () => assistantTool(c, api, widget.id),
+  Widget build(BuildContext c) {
+    final simple = ref.watch(sessionProvider.select((s) => s.simpleMode));
+    return PageFrame(
+      'orderDetail',
+      Load(path, (o) {
+        final section = widget.section;
+        final fields = o['spec']?['fields'];
+        final flow = OrderFlow.forOrder(o);
+        return StackList([
+          Text(o['title'], style: Theme.of(c).textTheme.headlineMedium),
+          Text(
+            [
+              t(o['status']),
+              if (o['revision'] != null) '${t("specVersion")} ${o['revision']}',
+            ].join(' · '),
           ),
-          subheading(c, 'timeline'),
-          for (final event in o['timeline'].reversed) ...[
-            figure(
-              c,
-              t(event['kind']),
-              event['created_at'].toString().split('T')[0],
+          ...feedback,
+          if (flow != null &&
+              (section == 'overview' || section == 'accounts' && flow.complete))
+            OrderMilestones(
+              key: ValueKey((widget.id, flow.stage, flow.complete)),
+              flow: flow,
+              simple: simple,
+              onNext: busy ? null : () => proceed(o, flow.destination),
             ),
-            if (event['kind'] == 'buyer_message' &&
-                event['payload']?['text'] is String)
-              SelectableText(event['payload']['text']),
+          if (section == 'overview') ...[
+            if (fields != null) summary(o, fields, flow),
+            if (simple)
+              ExpansionTile(
+                title: Text(t('flowOther')),
+                children: [tools(o, flow)],
+              )
+            else
+              tools(o, flow),
+            if ((o['timeline'] as List? ?? []).isNotEmpty) ...[
+              subheading(c, 'timeline'),
+              for (final event in o['timeline'].reversed) ...[
+                figure(
+                  c,
+                  t(event['kind']),
+                  event['created_at'].toString().split('T')[0],
+                ),
+                if (event['kind'] == 'buyer_message' &&
+                    event['payload']?['text'] is String)
+                  SelectableText(event['payload']['text']),
+              ],
+            ],
+          ] else ...[
+            if (section == 'feasibility')
+              costsView(o)
+            else if (section == 'accounts')
+              finances(o)
+            else if (section == 'changes')
+              changes(o)
+            else
+              production(o),
           ],
-        ] else if (section == 'feasibility')
-          costsView(o)
-        else if (section == 'accounts')
-          finances(o)
-        else if (section == 'changes')
-          changes(o)
-        else
-          production(o),
-      ]);
-    }, epoch: epoch),
-  );
+        ]);
+      }, epoch: epoch),
+    );
+  }
 }

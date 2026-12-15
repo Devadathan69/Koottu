@@ -146,7 +146,8 @@ def test_local_worker_migrations(legacy, path):
                     legacy_work(conn)
             if path == "revision":
                 for revision in (
-                    "0008_experience", "0009_financial_dates", "0010_payouts", "0011_worker_access"
+                    "0008_experience", "0009_financial_dates", "0010_payouts", "0011_worker_access",
+                    "0012_migration_rls",
                 ):
                     import_module("db.migrations.versions." + revision).upgrade(conn)
                 if legacy:
@@ -174,6 +175,7 @@ def test_postgres_worker_upgrade(monkeypatch):
     """Upgrade an isolated database on the loopback-only CI PostgreSQL service."""
     from alembic import command
     from alembic.config import Config
+    from alembic.script import ScriptDirectory
 
     url = sa.engine.make_url(os.environ["DATABASE_URL"])
     assert url.drivername == "postgresql+psycopg" and not url.query
@@ -192,9 +194,22 @@ def test_postgres_worker_upgrade(monkeypatch):
             command.upgrade(config, "0007_invite_email")
             with migrated.begin() as conn:
                 legacy_work(conn)
+                # Model pre-existing API grants in this disposable database.
+                conn.exec_driver_sql(
+                    "GRANT ALL ON public.alembic_version TO anon, authenticated, koottu_runtime"
+                )
             command.upgrade(config, "head")
             command.upgrade(config, "head")
             with migrated.connect() as conn:
+                # The owner must still be able to stamp and read the latest revision.
+                assert conn.scalar(sa.text("SELECT version_num FROM public.alembic_version")) == (
+                    ScriptDirectory.from_config(config).get_current_head()
+                )
+                for role in ("anon", "authenticated", "koottu_runtime"):
+                    assert not conn.scalar(sa.text("""
+                        SELECT has_table_privilege(:role, 'public.alembic_version',
+                            'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                    """), {"role": role}), role
                 check_upgrade(conn)
                 check_payout_constraints(conn)
                 # Match the automatic deploy path, without rerunning runtime_role.sql.
