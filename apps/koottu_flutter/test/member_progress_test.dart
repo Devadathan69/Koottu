@@ -23,7 +23,11 @@ Json sample() => {
   'due': '2026-09-15',
   'status': 'accepted',
   'order_status': 'in_production',
-  'spec': {'unit': 'bag', 'finish': 'Green', 'criteria': 'No loose threads'},
+  'spec': <String, dynamic>{
+    'unit': 'bag',
+    'finish': 'Green',
+    'criteria': 'No loose threads',
+  },
   'rate_paise': 200,
   'reported': 12,
   'inspected_accepted': 10,
@@ -58,6 +62,7 @@ class _Words extends WordsDelegate {
 class _FakeMember extends Session {
   final jobs = [sample()];
   final updates = <Json>[];
+  final availability = <Json>[];
   _FakeMember() {
     token = 'fake';
     me = {
@@ -79,6 +84,22 @@ class _FakeMember extends Session {
 
   @override
   Future<Json> draft(String name) async => {};
+  @override
+  Future<Json> request(
+    String method,
+    String path, {
+    Json? body,
+    String? key,
+    Uint8List? bytes,
+    String? mime,
+    bool renewSession = true,
+  }) async {
+    expect(method, 'POST');
+    expect(path, '/me/availability');
+    availability.add(body!);
+    return {'status': 'confirmed'};
+  }
+
   @override
   Future<void> clearDraft(String name) async {}
   @override
@@ -154,6 +175,114 @@ Future<void> tap(WidgetTester t, String label) async {
 }
 
 void main() {
+  test(
+    'shared inspected units are reserved across assignments of the same task',
+    () {
+      final job = sample()..['predecessor_remaining'] = 11;
+      final counts = WorkCounts.forJobs(
+        [
+          job,
+          {...job, 'id': 'same'},
+          {...job, 'id': 'parallel', 'operation': 'pack'},
+          {...job, 'id': 'later', 'batch_id': 'second'},
+        ],
+        [
+          event('one', 'queued', 7), // server already knows this event
+          event('two', 'queued', 4),
+          event('three', 'synced', 3),
+          event('four', 'queued', 2)..['progress']['assignment_id'] = 'same',
+        ],
+      );
+      expect(counts['job']!.remaining, 31);
+      expect(counts['job']!.ready, 2);
+      expect(counts['same']!.ready, 2);
+      expect(counts['parallel']!.ready, 11);
+      expect(counts['later']!.ready, 11);
+    },
+  );
+
+  testWidgets('custom task, pay and partial upstream inspection limit', (
+    t,
+  ) async {
+    final member = _FakeMember();
+    member.jobs.first.addAll({
+      'operation': 'Cook the rice',
+      'predecessor_remaining': 4,
+      'spec': {
+        'unit': 'bag',
+        'work_phases': [
+          ['Soak rice'],
+          ['Cook the rice'],
+        ],
+      },
+      'pay_kind': 'piece',
+    });
+    await _open(t, member);
+    expect(find.textContaining('Cook the rice'), findsOneWidget);
+    expect(find.text('Stage 2 of 2'), findsOneWidget);
+    expect(find.textContaining('₹2 × 50 = ₹100'), findsOneWidget);
+    expect(find.textContaining('Ready to report now · 4'), findsOneWidget);
+    await tap(t, 'Update progress');
+    await t.enterText(find.byKey(const ValueKey('member-count')), '5');
+    await tap(t, 'Review and correct details');
+    expect(find.textContaining('At most 4'), findsOneWidget);
+    expect(member.updates, isEmpty);
+    await t.enterText(find.byKey(const ValueKey('member-count')), '4');
+    await tap(t, 'Review and correct details');
+    await tap(t, 'Confirm');
+    expect(member.updates.single['progress']['delta'], 4);
+    expect(find.textContaining('Wait for the previous task'), findsOneWidget);
+    expect(find.text('Update progress'), findsNothing);
+  });
+
+  testWidgets(
+    'availability includes active custom plans and caps selection at five',
+    (t) async {
+      final member = _FakeMember();
+      member.me!['steps'] = ['Group task'];
+      member.jobs.first['operation'] = 'Roast';
+      member.jobs.first['spec']['production_steps'] = [
+        'Roast',
+        'Season',
+        'Sauté',
+        'Plate',
+      ];
+      member.jobs.add({
+        ...sample(),
+        'id': 'next',
+        'operation': 'Taste',
+        'status': 'proposed',
+      });
+      member.jobs.add({
+        ...sample(),
+        'id': 'old',
+        'operation': 'Old',
+        'status': 'declined',
+      });
+      await _open(t, member);
+      await tap(t, 'Confirm my availability');
+      expect(find.byType(FilterChip), findsNWidgets(6));
+      await t.enterText(find.byType(TextField), '൧൦');
+      for (final name in ['Roast', 'Taste', 'Season', 'Sauté', 'Plate']) {
+        await tap(t, name);
+      }
+      expect(
+        t
+            .widget<FilterChip>(find.widgetWithText(FilterChip, 'Group task'))
+            .onSelected,
+        isNull,
+      );
+      await tap(t, 'Confirm');
+      expect(member.availability.single['capacity'], 10);
+      expect(member.availability.single['skills'], [
+        'Roast',
+        'Taste',
+        'Season',
+        'Sauté',
+        'Plate',
+      ]);
+    },
+  );
   test(
     'a lost receipt or delayed cache cannot double count local progress',
     () {

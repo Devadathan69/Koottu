@@ -6,13 +6,16 @@ from .. import db as d, schemas as s
 from ..adapters import language, storage
 from ..context import get, post, register
 from ..domain import experience, guided_intake
-from ..domain.availability import stage_schedule
+from ..domain.availability import stage_schedule, today
 from ..domain.engines import quote, feasibility
 from ..security import fail
 from ..domain.batches import (
     change_pending, check_amount, choose, lots, require_sample, require_stable_terms, sample_issue,
 )
-from ..domain.process import production_steps, limiting_stage
+from ..domain.process import (
+    committed_stages, effective_fields, limiting_stage, predecessor_remaining,
+    production_steps, work_phases, work_plan_editable,
+)
 from .identity import group_process
 
 
@@ -23,15 +26,39 @@ def latest(c, tab, order):
     return max(records, key=lambda r: r.get("created_at") or r["id"])
 
 
-def work_policy(c, o):
+def work_policy(c, o, *, required=True):
     # A new team policy must not change how pay is calculated for an outstanding offer.
     for offer in d.rows(c.db, d.assignments, order_id=o["id"], revision=o["revision"]):
         if offer["status"] in ("proposed", "accepted"):
             return c.local(d.policies, offer["policy_id"])
     policies = d.rows(c.db, d.policies, group_id=c.group)
     if not policies:
-        fail(409, "compensation_policy_required")
+        if required:
+            fail(409, "compensation_policy_required")
+        return None
     return max(policies, key=lambda x: x["revision"])
+
+
+def assignment_policy(c, order, quotation, *, required=True):
+    if quotation:
+        policy_id = quotation["snapshot"].get("policy_id")
+        if policy_id:
+            return c.local(d.policies, policy_id)
+        if required:
+            fail(409, "compensation_policy_required")
+        return None
+    return work_policy(c, order, required=required)
+
+
+def amendment_pay_kind(impact, pay_by_assignment):
+    """Legacy amendment snapshots can only inherit the policy of their actual offers."""
+    if impact.get("pay_kind"):
+        return impact["pay_kind"]
+    kinds = {
+        pay_by_assignment[aid]
+        for aid in impact.get("assignments", {}) if aid in pay_by_assignment
+    }
+    return next(iter(kinds)) if len(kinds) == 1 else None
 
 
 def create_draft(c, b, intake=None):
@@ -98,7 +125,9 @@ def list_orders(c):
     active_count = c.db.scalar(
         sa.select(sa.func.count()).select_from(d.orders).where(o.group_id == c.group, active)
     )
-    q = sa.select(o.id, o.title, o.version, o.status, o.revision).where(o.group_id == c.group)
+    q = sa.select(
+        o.id, o.title, o.version, o.status, o.revision, o.draft["work_plans"].label("work_plans")
+    ).where(o.group_id == c.group)
     active_view = c.req.query_params.get("view") == "active"
     if active_view:
         q = q.where(active)
@@ -116,8 +145,11 @@ def list_orders(c):
     records = c.db.execute(q.order_by(*(col.desc() for col in sort)).limit(limit + 1)).mappings().all()
     ids = [row["id"] for row in records[:limit]]
     # Load the page in two queries instead of three queries per order.
+    plans = {row["id"]: row["work_plans"] for row in records[:limit]}
     specs = {
-        (s["order_id"], s["revision"]): s["fields"]
+        (s["order_id"], s["revision"]): effective_fields(
+            s["fields"], s["revision"], plans[s["order_id"]]
+        )
         for s in c.db.execute(
             sa.select(d.specs.c.order_id, d.specs.c.revision, d.specs.c.fields).where(
                 d.specs.c.group_id == c.group, d.specs.c.order_id.in_(ids)
@@ -147,6 +179,7 @@ def list_orders(c):
                 **{k: obj[k] for k in ("id", "title", "version", "status", "revision")},
                 "quantity": fields.get("quantity"),
                 "completed": completed,
+                "product": fields.get("product"),
                 "unit": fields.get("unit"),
                 "due": fields.get("due"),
                 "batch_id": batch_id,
@@ -164,12 +197,21 @@ def order_detail(c):
     o = c.order()
     result = {
         **o,
-        "spec": d.one(c.db, d.specs, order_id=o["id"], revision=o["revision"]),
+        "spec": c.spec(o) if o["revision"] else None,
+        "work_plan_editable": work_plan_editable(c, o),
         "quote": latest(c, d.quotes, o),
         "plan": latest(c, d.plans, o),
         "batch": latest(c, d.batches, o),
     }
     result["batches"] = lots(c, o) if o["revision"] else []
+    if result["spec"]:
+        # Legacy specs have no recorded workflow. The group may have since
+        # changed, so the client needs the same defaults as assignment checks.
+        fields = result["spec"]["fields"]
+        result["task_steps"] = production_steps(fields)
+        result["task_limit"] = limiting_stage(fields)
+    policy = assignment_policy(c, o, result["quote"], required=False)
+    result["pay_kind"] = policy["rule"]["kind"] if policy else None
     if o["revision"]:
         result["sample_issue"] = sample_issue(c, o)
         stage_data = stage_capacity(c, o)
@@ -188,6 +230,17 @@ def order_detail(c):
         ("approvals", d.approvals),
     ):
         result[key] = d.rows(c.db, t, order_id=o["id"])
+    kinds = {p["id"]: p["rule"]["kind"] for p in d.rows(c.db, d.policies, group_id=c.group)}
+    for assignment in result["assignments"]:
+        assignment["pay_kind"] = kinds.get(assignment["policy_id"])
+    pay_by_assignment = {a["id"]: a["pay_kind"] for a in result["assignments"]}
+    for change in result["changes"]:
+        impact = change["impact"]
+        if "assignments" in impact:
+            impact["pay_kind"] = amendment_pay_kind(impact, pay_by_assignment)
+            for scope in ("assignments", "commitments"):
+                for aid, info in impact.get(scope, {}).items():
+                    info.setdefault("pay_kind", pay_by_assignment.get(aid))
     # Pair review controls with the actual worker. Never include contact details.
     people = {
         row["member_id"]
@@ -505,6 +558,23 @@ def split_batch(c, b):
     return {**c.bump(order), "batch_id": new}
 
 
+@post("/orders/{oid}/work-plan", s.WorkPlan, "leader")
+def save_work_plan(c, b):
+    order = c.order(b.expected_version)
+    if not work_plan_editable(c, order):
+        fail(409, "work_plan_locked")
+    steps = [task for phase in b.phases for task in phase]
+    if not committed_stages(c, order).issubset(steps):
+        fail(409, "work_plan_commitments")
+    plan = {"work_phases": b.phases, "production_steps": steps, "bottleneck": b.bottleneck}
+    # The buyer's immutable specification, offers, approval tokens and group
+    # defaults stay untouched. Revision keys also preserve past lots' stages.
+    draft = order["draft"]
+    by_revision = {**draft.get("work_plans", {}), str(order["revision"]): plan}
+    c.emit(c.group, order["id"], "work_plan_updated", {"revision": order["revision"], **plan})
+    return {**c.bump(order, draft={**draft, "work_plans": by_revision}), **plan}
+
+
 @post("/orders/{oid}/assignments", s.Assign, "leader")
 def assign(c, b):
     o = c.order(b.expected_version)
@@ -529,10 +599,14 @@ def assign(c, b):
     carried = (batch["counts"].get("carried") or {}).get(b.operation, 0)
     if sum(a["quantity"] for a in offers) + b.quantity > batch["quantity"] - carried:
         fail(409, "overallocated")
+    if b.due.isoformat() < today():
+        fail(422, "task_deadline_passed")
     if b.due.isoformat() > batch["counts"].get("terms", {}).get("due", c.spec(o)["fields"]["due"]):
         fail(422, "after_deadline")
     quote = latest(c, d.quotes, o)
-    p = c.local(d.policies, quote["snapshot"]["policy_id"]) if quote else work_policy(c, o)
+    p = assignment_policy(c, o, quote)
+    if b.expected_pay_kind is not None and b.expected_pay_kind != p["rule"]["kind"]:
+        fail(409, "stale_version")
     if p["rule"]["kind"] == "surplus" and b.rate_paise:
         fail(422, "labour_policy_overlap")
     if p["rule"]["kind"] == "piece":
@@ -582,6 +656,7 @@ def respond(c, b):
 def my_work(c):
     items = []
     holds = {}
+    kinds = {p["id"]: p["rule"]["kind"] for p in d.rows(c.db, d.policies, group_id=c.group)}
     for a in d.rows(c.db, d.assignments, group_id=c.group, member_id=c.user):
         o = c.order(oid=a["order_id"])
         if o["id"] not in holds:
@@ -589,7 +664,7 @@ def my_work(c):
                 "change_pending": change_pending(c, o),
                 "sample_issue": sample_issue(c, o) if o["status"] == "in_production" else None,
             }
-        spec = c.row_by(d.specs, order_id=o["id"], revision=a["revision"])
+        spec = c.spec(o, a["revision"])
         batch = choose(lots(c, o, a["revision"]), a["batch_id"])
         effective = {**spec["fields"], **batch["counts"].get("terms", {})}
         # Pair each worker's totals with the exact events represented in this
@@ -599,18 +674,17 @@ def my_work(c):
         items.append(
             {
                 **a,
+                "pay_kind": kinds.get(a["policy_id"]),
+                "predecessor_remaining": predecessor_remaining(effective, batch, a["operation"]),
                 "title": o["title"],
                 "batch_id": batch["id"],
                 "spec": {
-                    k: effective.get(k)
-                    for k in (
-                        "product",
-                        "unit",
-                        "material",
-                        "dimensions",
-                        "finish",
-                        "criteria",
-                    )
+                    **{k: effective.get(k) for k in (
+                        "product", "unit", "material", "dimensions", "finish", "criteria"
+                    )},
+                    "work_phases": work_phases(effective),
+                    "production_steps": production_steps(effective),
+                    "bottleneck": limiting_stage(effective),
                 },
                 "order_status": o["status"] if a["revision"] == o["revision"] else "superseded",
                 **holds[o["id"]],
@@ -622,6 +696,7 @@ def my_work(c):
             }
         )
     amendments = []
+    pay_by_assignment = {item["id"]: item["pay_kind"] for item in items}
     for ch in d.rows(c.db, d.changes, group_id=c.group, status="awaiting_approval"):
         if c.user in ch["required"]:
             amendments.append(
@@ -634,6 +709,7 @@ def my_work(c):
                     "affected_quantity": ch["impact"]["affected_quantity"],
                     "my_estimated_extra_paise": ch["impact"].get("account_effects", {}).get(c.user),
                     "labour_per_unit_paise": ch["impact"]["labour_per_unit_paise"],
+                    "pay_kind": amendment_pay_kind(ch["impact"], pay_by_assignment),
                     "revised_due": ch["impact"]["revised_due"],
                     "own_decision": d.one(
                         c.db,

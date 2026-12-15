@@ -10,8 +10,12 @@ import '../core/session.dart';
 import '../core/theme.dart';
 import '../shared/forms.dart';
 import '../shared/ui.dart';
+import '../shared/product_art.dart';
 import 'experience.dart';
 import 'order_flow.dart';
+import 'task_editor.dart';
+import 'task_offer.dart';
+import 'work_board.dart';
 import 'voice.dart';
 
 // 0.1 × 3 must be sent as 0.3. A floating-point product with extra
@@ -30,6 +34,24 @@ String sampleConsumption(String measurement, int quantity) {
   final fraction = digits.substring(point).replaceFirst(RegExp(r'0+$'), '');
   if (point > 8) throw const ApiIssue('invalidValue', 422);
   return digits.substring(0, point) + (fraction.isEmpty ? '' : '.$fraction');
+}
+
+// Preserve the cached response. A legacy order can predate the team's
+// current workflow and still accept only the original steps on the server.
+Json withOrderTasks(Json order) {
+  final spec = order['spec'];
+  if (spec == null || order['task_steps'] == null) return order;
+  return {
+    ...order,
+    'spec': <String, dynamic>{
+      ...spec,
+      'fields': <String, dynamic>{
+        ...spec['fields'],
+        'production_steps': order['task_steps'],
+        if (order['task_limit'] != null) 'bottleneck': order['task_limit'],
+      },
+    },
+  };
 }
 
 class OrderDetail extends ConsumerStatefulWidget {
@@ -226,38 +248,31 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
     await mutate(o, 'samples', f);
   }
 
-  Future<void> offer(Json o) async {
-    final team = await api.read('/team');
-    if (!mounted) return;
-    if (!(team['items'] as List).any((m) => m['role'] == 'member')) {
-      throw const ApiIssue('needMember', 422);
+  Future<void> editTasks(Json o, {bool suggest = false}) async {
+    final generation = api.generation;
+    final saved = await editOrderTasks(context, api, o, suggest: suggest);
+    if (!mounted || api.generation != generation || !saved) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(t('boardPlanned'))));
+    if (widget.section == 'overview') {
+      await context.push('$path/plan');
     }
-    await form(o, 'assignments', 'allocate', [
-      if (o['batches'].length > 1)
-        Input('batch_id', 'batchName', choices: lotNames(o)),
-      Input(
-        'member_id',
-        'member',
-        choices: {
-          for (final m in team['items'])
-            if (m['role'] == 'member') m['id']: m['name'],
-        },
-      ),
-      Input(
-        'operation',
-        'operation',
-        choices: {
-          for (final v
-              in (o['spec']['fields']['production_steps'] ??
-                  api.me?['steps'] ??
-                  []))
-            v: t(v),
-        },
-      ),
-      const Input('quantity', 'quantity', kind: 'int', min: 1, max: 10000000),
-      Input('due', 'due', kind: 'date', initial: o['spec']['fields']['due']),
-      const Input('rate_paise', 'rate', kind: 'money'),
-    ]);
+  }
+
+  Future<void> offer(Json o, String operation, String batchId) async {
+    final generation = api.generation;
+    final sent = await offerOrderTask(
+      context,
+      api,
+      o,
+      operation: operation,
+      batchId: batchId,
+    );
+    if (!mounted || api.generation != generation || !sent) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(t('boardSent'))));
   }
 
   Future<void> share(Json o, String subject, [String? id]) async {
@@ -434,12 +449,84 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
   }
 
   Map<String, String> lotNames(Json o) => {
-    for (final b in o['batches'])
+    for (final (i, b) in (o['batches'] as List).indexed)
       b['id']:
-          '${b['counts']['name'] ?? b['id'].toString().substring(0, 8)} · ${orderQuantity(context, b['quantity'], o['spec']['fields']['unit'])}',
+          '${workBatchName(context, b, i)} · ${orderQuantity(context, b['quantity'], o['spec']['fields']['unit'])}',
   };
+
+  Future<void> splitBatch(Json o, List<Json> available) async {
+    final generation = api.generation;
+    final names = lotNames(o);
+    final choices = {
+      for (final b in available) b['id'] as String: names[b['id']]!,
+    };
+    final value = await edit(
+      context,
+      'boardSplit',
+      [
+        if (available.length > 1)
+          Input('batch_id', 'boardBatch', choices: choices),
+        const Input('name', 'boardFirst'),
+        Input(
+          'quantity',
+          'boardUnitCount',
+          kind: 'int',
+          min: 1,
+          check: (form) {
+            final selected = form['batch_id'] ?? choices.keys.first;
+            final b = available.where((r) => r['id'] == selected).firstOrNull;
+            final qty = parseWhole(form['quantity']!);
+            return b != null && qty != null && qty >= b['quantity']
+                ? 'boardSplitProblem'
+                : null;
+          },
+        ),
+        Input(
+          'remaining_name',
+          'boardSecond',
+          check: (form) {
+            final labels = [
+              form['name'],
+              form['remaining_name'],
+            ].map((x) => x?.trim().toLowerCase()).toSet();
+            return labels.length == 2 ? null : 'boardSplitProblem';
+          },
+        ),
+      ],
+      detail: [
+        if (available.length == 1) choices.values.single,
+        t('boardSplitHow'),
+      ].join('\n'),
+      submit: 'boardConfirmSplit',
+    );
+    if (value == null || !mounted || generation != api.generation) return;
+    final id = value['batch_id'] ?? choices.keys.first;
+    final original = available.firstWhere((row) => row['id'] == id);
+    final remaining = original['quantity'] - value['quantity'];
+    if (remaining <= 0) throw const ApiIssue('boardSplitProblem', 422);
+    final unit = o['spec']['fields']['unit'];
+    final details = [
+      choices[id],
+      '${value['name']} · ${orderQuantity(context, value['quantity'], unit)}',
+      '${value['remaining_name']} · ${orderQuantity(context, remaining, unit)}',
+    ].join('\n');
+    if (await confirmDialog(context, 'boardConfirmSplit', details) &&
+        mounted &&
+        api.generation == generation) {
+      await mutate(o, 'split-batch', {...value, 'batch_id': id});
+    }
+  }
+
   Widget production(Json o) {
     final held = hasOpenChange(o);
+    final fields = o['spec']?['fields'] as Json?;
+    if (fields == null) {
+      return ActionButton(
+        'reviewFields',
+        Icons.edit_note,
+        busy ? null : () => act(() => startDraft(o)),
+      );
+    }
     final allocatable =
         !held &&
         const [
@@ -448,101 +535,142 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
           'agreed',
           'in_production',
         ].contains(o['status']);
-    final canSample = !const [
-      'delivered',
-      'settlement_pending',
-      'closed',
-    ].contains(o['status']);
+    final editable = allocatable && o['work_plan_editable'] == true;
+    final sampleNeeded =
+        fields['sample_required'] == true || o['sample_issue'] != null;
+    final canSample =
+        sampleNeeded &&
+        !held &&
+        const [
+          'proposed',
+          'quoted',
+          'agreed',
+          'in_production',
+        ].contains(o['status']);
+    final currentSamples = (o['samples'] as List? ?? [])
+        .where((r) => r['revision'] == o['revision'])
+        .toList();
+    final currentBatches = (o['batches'] as List? ?? []).cast<Json>();
+    final available = currentBatches
+        .where((b) => canDivideBatch(o, b))
+        .toList();
+    final phases = taskPhases(fields, api.me?['steps'] ?? []);
+    final missingPolicy = o.containsKey('pay_kind') && o['pay_kind'] == null;
+    final flow = OrderFlow.forOrder(o);
+    final approved = o['status'] == 'agreed' && !held;
+    final canStart =
+        approved && flow?.label == 'flowStart' && currentBatches.isNotEmpty;
+    final needsReview = (o['progress'] as List? ?? []).where(
+      (p) =>
+          p['revision'] == o['revision'] &&
+          o['status'] == 'in_production' &&
+          p['delta'] > p['accepted'] + p['rejected'],
+    );
     return StackList([
-      if (held) Notice(t('change_requires_work_review')),
-      for (final p in o['progress'])
-        if (p['revision'] == o['revision'] &&
-            o['status'] == 'in_production' &&
-            p['delta'] > p['accepted'] + p['rejected'])
-          inspection(o, p),
-      subheading(context, 'allocate'),
-      if (allocatable)
-        button('proposeWork', Icons.group_add_outlined, () => offer(o)),
-      if (allocatable)
-        button(
-          'splitBatch',
-          Icons.call_split,
-          () => form(o, 'split-batch', 'splitBatch', [
-            Input('batch_id', 'batchName', choices: lotNames(o)),
-            const Input('name', 'newBatchName'),
-            const Input(
-              'quantity',
-              'quantity',
-              kind: 'int',
-              min: 1,
-              max: 10000000,
-            ),
-            const Input('remaining_name', 'remainingBatchName'),
-          ]),
-        ),
-      for (final a in o['assignments'])
-        Panel(
-          StackList([
-            if (o['member_names']?[a['member_id']] != null)
-              Text(o['member_names'][a['member_id']]),
-            Text(
-              '${t(a['operation'])} · ${orderQuantity(context, a['quantity'], o['spec']['fields']['unit'])}',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            Text(
-              '${t(a['status'])} · ${displayCalendarDay(context, a['due'])} · ${money(a['rate_paise'])}',
-            ),
-          ], gap: 2),
-        ),
-      if (canSample && o['sample_issue'] == 'buyer_rejected_sample')
-        Notice("${t('sampleReview')} · ${t('buyer')} · ${t('declined')}"),
-      if (canSample)
-        button('sampleReview', Icons.fact_check_outlined, () => sample(o)),
-      if (canSample &&
-          (o['samples'] as List).any(
-            (sample) => sample['revision'] == o['revision'],
-          ))
-        button('shareSample', Icons.link, () => share(o, 'sample')),
-      for (final r in o['samples'])
-        figure(context, t('sampleReview'), t(r['decision'])),
-      if (o['status'] == 'agreed' && !held)
+      if (held) ...[
+        Notice(t('flowCheckChanges')),
         ActionButton(
-          'release',
+          'flowReviewChange',
+          Icons.edit_note,
+          () => context.push('$path/changes'),
+        ),
+      ],
+      if (needsReview.isNotEmpty) ...[
+        subheading(context, 'boardCheck'),
+        for (final p in needsReview) inspection(o, p),
+      ],
+      if (canStart)
+        ActionButton(
+          'boardRelease',
           Icons.play_circle_outline,
-          o['plan']?['result']?['status'] == 'confirmed' &&
-                  o['sample_issue'] == null &&
-                  !busy
-              ? () => act(() async {
+          busy
+              ? null
+              : () => act(() async {
+                  final generation = api.generation;
                   if (await confirmDialog(
-                    context,
-                    'release',
-                    t('releaseHint'),
-                  )) {
+                        context,
+                        'boardRelease',
+                        t('releaseHint'),
+                      ) &&
+                      mounted &&
+                      api.generation == generation) {
                     await mutate(o, 'release', {});
                   }
-                })
-              : null,
+                }),
         ),
-      for (final batch in o['batches'])
+      if (approved && !canStart && flow != null && flow.label != 'sampleReview')
+        if (flow.destination == OrderDestination.feasibility)
+          ActionButton(
+            flow.label,
+            Icons.fact_check_outlined,
+            busy ? null : () => proceed(o, flow.destination),
+          )
+        else
+          Notice(
+            t('boardNeedCapacity').replaceFirst(
+              '{task}',
+              taskLabel(context, fields['bottleneck'] ?? 'stitch'),
+            ),
+          ),
+      if (canSample && o['sample_issue'] != null)
+        samplePanel(o, currentSamples),
+      WorkBoard(
+        o,
+        phases,
+        busy: busy,
+        edit: editable ? () => act(() => editTasks(o)) : null,
+        suggest: editable ? () => act(() => editTasks(o, suggest: true)) : null,
+        split: allocatable && available.isNotEmpty
+            ? () => act(() => splitBatch(o, available))
+            : null,
+        assign: allocatable && !missingPolicy
+            ? (op, id) => act(() => offer(o, op, id))
+            : null,
+        openPolicy: allocatable && missingPolicy
+            ? () => context.push('/leader/team')
+            : null,
+      ),
+      if (!held &&
+          const ['proposed', 'quoted'].contains(o['status']) &&
+          flow != null)
         Panel(
           StackList([
-            subheading(context, 'production'),
-            Text(lotNames(o)[batch['id']]!),
-            if (batch['counts']['terms'] != null)
-              Text(batch['counts']['terms']['finish']),
-            for (final step
-                in (o['spec']['fields']['production_steps'] ??
-                    api.me?['steps'] ??
-                    []))
-              figure(
-                context,
-                t(step),
-                '${batch['counts']?['accepted']?[step] ?? 0} / ${batch['quantity']}',
-              ),
-          ], gap: 3),
+            subheading(context, 'boardBefore'),
+            Text(t('boardOfferHelp')),
+            OutlinedButton(
+              onPressed: busy ? null : () => proceed(o, flow.destination),
+              child: Text(t(flow.label)),
+            ),
+          ]),
         ),
+      if (canSample && o['sample_issue'] == null)
+        samplePanel(o, currentSamples),
+      if (!canSample && sampleNeeded && currentSamples.isNotEmpty)
+        for (final r in currentSamples)
+          figure(context, t('sampleReview'), t(r['decision'])),
     ]);
   }
+
+  Widget samplePanel(Json o, List<dynamic> samples) => Panel(
+    StackList([
+      if (o['sample_issue'] != null)
+        Text(
+          t(
+            o['sample_issue'] == 'buyer_rejected_sample'
+                ? 'buyer_rejected_sample'
+                : 'boardSample',
+          ),
+        ),
+      for (final r in samples)
+        figure(context, t('sampleReview'), t(r['decision'])),
+      button('sampleReview', Icons.fact_check_outlined, () => sample(o)),
+      if (samples.isNotEmpty)
+        OutlinedButton(
+          onPressed: busy ? null : () => act(() => share(o, 'sample')),
+          child: Text(t('shareSample')),
+        ),
+    ]),
+  );
 
   Widget inspection(Json o, Json report) {
     final remaining =
@@ -551,8 +679,8 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
         .where((a) => a['id'] == report['assignment_id'])
         .firstOrNull;
     final summary = [
-      o['member_names']?[report['actor_id']] ?? report['actor_id'],
-      if (assignment != null) t(assignment['operation']),
+      o['member_names']?[report['actor_id']] ?? t('member'),
+      if (assignment != null) taskLabel(context, assignment['operation']),
       lotNames(o)[report['batch_id']],
       '${t('inspect')} · ${orderQuantity(context, remaining, o['spec']['fields']['unit'])}',
     ].whereType<String>().join('\n');
@@ -1123,8 +1251,6 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
       if (hasSpec) ...[
         for (final item in [
           ('feasibility', 'costFeasibility', Icons.calculate_outlined),
-          ('plan', 'allocate', Icons.groups_outlined),
-          ('production', 'track', Icons.fact_check_outlined),
           ('changes', 'changeRipple', Icons.change_circle_outlined),
           ('accounts', 'payments', Icons.account_balance_wallet_outlined),
         ])
@@ -1187,10 +1313,16 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
           fields['unit_price_paise'],
       api.language,
     );
+    final total =
+        order['quote']?['snapshot']?['revenue_paise'] ??
+        (fields['unit_price_paise'] is int && fields['quantity'] is int
+            ? fields['unit_price_paise'] * fields['quantity']
+            : null);
     final spoken = [
       order['title'],
       quantity,
-      '${t('unitPrice')} $price',
+      '${t('boardPrice')} $price',
+      if (total != null) '${t('orderValue')} ${money(total, api.language)}',
       '${t('due')} $due',
       if (flow != null) '${t('flowNext')} ${t(flow.label)}',
     ].join('. ');
@@ -1198,19 +1330,12 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
       StackList([
         Row(
           children: [
-            if (fields['unit'] == 'bag')
-              Image.asset(
-                'assets/bag_v2.png',
-                width: 62,
-                height: 77,
-                excludeFromSemantics: true,
-              )
-            else
-              const Icon(
-                Icons.inventory_2_outlined,
-                size: 38,
-                color: KoottuColors.green,
-              ),
+            ProductArt(
+              product: fields['product'],
+              unit: fields['unit'],
+              title: order['title'],
+              size: 70,
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: StackList([
@@ -1225,7 +1350,9 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
           ],
         ),
         const Divider(height: 1),
-        figure(c, t('unitPrice'), price),
+        figure(c, t('boardPrice'), price),
+        if (total != null)
+          figure(c, t('orderValue'), money(total, api.language)),
         figure(c, t('due'), due),
         ReadAloud(
           spoken,
@@ -1238,9 +1365,11 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
   @override
   Widget build(BuildContext c) {
     final simple = ref.watch(sessionProvider.select((s) => s.simpleMode));
+    final planning = const {'plan', 'production'}.contains(widget.section);
     return PageFrame(
-      'orderDetail',
-      Load(path, (o) {
+      planning ? 'boardOrder' : 'orderDetail',
+      Load(path, (response) {
+        final o = withOrderTasks(response);
         final section = widget.section;
         final fields = o['spec']?['fields'];
         final flow = OrderFlow.forOrder(o);
@@ -1248,8 +1377,14 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
           Text(o['title'], style: Theme.of(c).textTheme.headlineMedium),
           Text(
             [
-              t(o['status']),
-              if (o['revision'] != null) '${t("specVersion")} ${o['revision']}',
+              t(switch (o['status']) {
+                'proposed' => 'boardNeedsQuote',
+                'quoted' when o['quote']?['status'] == 'awaiting_approval' =>
+                  'boardQuoted',
+                _ => o['status'],
+              }),
+              if ((o['revision'] ?? 0) > 1)
+                t('boardV').replaceFirst('{n}', '${o['revision']}'),
             ].join(' · '),
           ),
           ...feedback,
@@ -1263,6 +1398,24 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
             ),
           if (section == 'overview') ...[
             if (fields != null) summary(o, fields, flow),
+            if (fields != null) ...[
+              linkCard(
+                c,
+                t(o['work_plan_editable'] == true ? 'boardPlan' : 'boardOrder'),
+                simple ? '' : t('boardEveryone'),
+                Icons.groups_outlined,
+                () => c.push('$path/plan'),
+              ),
+              if (o['work_plan_editable'] == true &&
+                  fields['work_phases'] == null)
+                OutlinedButton.icon(
+                  onPressed: busy
+                      ? null
+                      : () => act(() => editTasks(o, suggest: true)),
+                  icon: const Icon(Icons.auto_awesome_outlined),
+                  label: Text(t('flowEditSuggest')),
+                ),
+            ],
             if (simple)
               ExpansionTile(
                 title: Text(t('flowOther')),
@@ -1275,7 +1428,9 @@ class _OrderState extends ConsumerState<OrderDetail> with ApiActions {
               for (final event in o['timeline'].reversed) ...[
                 figure(
                   c,
-                  t(event['kind']),
+                  t(event['kind']) == event['kind']
+                      ? t('boardUpdated')
+                      : t(event['kind']),
                   displayCalendarDay(
                     c,
                     event['created_at']?.toString().split('T').first,

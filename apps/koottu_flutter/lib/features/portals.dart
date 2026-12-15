@@ -6,6 +6,7 @@ import '../core/language.dart';
 import '../core/session.dart';
 import '../core/theme.dart';
 import '../shared/forms.dart';
+import '../shared/product_art.dart';
 import '../shared/ui.dart';
 import 'voice.dart';
 
@@ -231,19 +232,12 @@ class _BuyerState extends ConsumerState<Buyer> with ApiActions {
               StackList([
                 Row(
                   children: [
-                    if (f['unit'] == 'bag')
-                      Image.asset(
-                        'assets/bag_v2.png',
-                        width: 56,
-                        height: 64,
-                        excludeFromSemantics: true,
-                      )
-                    else
-                      const Icon(
-                        Icons.inventory_2_outlined,
-                        size: 36,
-                        color: KoottuColors.blue,
-                      ),
+                    ProductArt(
+                      product: f['product'],
+                      title: v['title'],
+                      unit: f['unit'],
+                      business: f['business_type'],
+                    ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(

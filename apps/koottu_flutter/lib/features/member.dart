@@ -7,6 +7,7 @@ import '../core/theme.dart';
 import '../shared/forms.dart';
 import '../shared/ui.dart';
 import 'member_progress.dart';
+import 'task_offer.dart';
 import 'voice.dart';
 
 export 'member_progress.dart' show progressCount;
@@ -22,6 +23,7 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
   Session get api => ref.read(sessionProvider);
   String t(String k) => tr(context, k);
   Future<void> response(Json a, String decision) async {
+    if (busy || ModalRoute.of(context)?.isCurrent != true) return;
     final generation = api.generation;
     Json body = {'revision': a['revision'], 'decision': decision};
     if (decision == 'counter') {
@@ -33,15 +35,22 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
     } else if (!await confirmDialog(
       context,
       decision,
-      '${t(a['operation'])} · ${orderQuantity(context, a['quantity'], a['spec']['unit'])} · ${money(a['rate_paise'])}',
+      [
+        '${a["title"]} · ${taskLabel(context, a["operation"])}',
+        if (a['batch_name']?.isNotEmpty == true) a['batch_name'],
+        '${orderQuantity(context, a["quantity"], a["spec"]["unit"])} · ${displayCalendarDay(context, a["due"])}',
+        taskPayLabel(context, a),
+      ].join('\n'),
     )) {
       return;
     }
     if (!mounted || api.generation != generation) return;
-    await api.request('POST', '/assignments/${a['id']}/respond', body: body);
+    await act(() async {
+      await api.request('POST', '/assignments/${a['id']}/respond', body: body);
+    });
   }
 
-  Future<void> update(Json a, WorkCounts counts) async {
+  Future<void> update(Json a, WorkCounts counts, List<Json> jobs) async {
     if (busy || ModalRoute.of(context)?.isCurrent != true) return;
     final generation = api.generation;
     final value = await showModalBottomSheet<int>(
@@ -56,11 +65,11 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
     await act(() async {
       final queue = await api.queue();
       if (!mounted || generation != api.generation) return;
-      final latest = WorkCounts(a, queue);
+      final latest = WorkCounts.forJobs(jobs, queue)[a['id']]!;
       if (latest.remaining != counts.remaining ||
           latest.needsRefresh ||
           value <= 0 ||
-          value > latest.remaining) {
+          value > latest.ready) {
         throw const ApiIssue('assignment_quantity_exceeded', 409);
       }
       final id = uuid.v4();
@@ -94,13 +103,32 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
         'settlement_pending',
       }.contains(a['order_status']);
 
-  Widget assignment(Json a, WorkCounts count, String today, bool queueKnown) {
+  Widget assignment(
+    Json a,
+    WorkCounts count,
+    String today,
+    bool queueKnown,
+    List<Json> jobs,
+  ) {
     final simple = api.simpleMode;
     final active = activeAssignment(a);
     final due = a['due'] as String;
     final dueLabel = displayCalendarDay(context, due);
     final urgent = active && !count.complete && due.compareTo(today) <= 0;
-    final title = '${a['title']} · ${t(a["operation"])}';
+    final title = '${a['title']} · ${taskLabel(context, a["operation"])}';
+    final phases = a['spec']['work_phases'] as List? ?? const [];
+    final stage = phases.indexWhere(
+      (p) => p is List && p.contains(a['operation']),
+    );
+    final pay = taskPayLabel(context, a);
+    final progressLimit =
+        active &&
+            queueKnown &&
+            !count.needsRefresh &&
+            a['order_status'] == 'in_production' &&
+            count.ready < count.remaining
+        ? count.readyLabel(context, a['spec']['unit'])
+        : null;
     final total = orderQuantity(context, count.total, a['spec']['unit']);
     final reported = t('workCount')
         .replaceAll('{count}', '${count.reported}')
@@ -111,12 +139,9 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
         a['order_status'] == 'in_production' &&
         a['change_pending'] != true &&
         a['sample_issue'] == null &&
-        count.remaining > 0;
+        count.ready > 0;
     final details = StackList([
-      Text(
-        '${t(a['status'])} · v${a['revision']} · ${money(a['rate_paise'], api.language)}',
-      ),
-      if (a['batch_name']?.isNotEmpty == true) Text(a['batch_name']),
+      Text('${t(a['status'])} · v${a['revision']}'),
       for (final field in ['finish', 'criteria'])
         if (a['spec'][field]?.toString().isNotEmpty == true)
           Text(a['spec'][field].toString()),
@@ -158,6 +183,13 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
             Expanded(
               child: StackList([
                 Text(title, style: Theme.of(context).textTheme.titleMedium),
+                if (stage >= 0 && phases.length > 1)
+                  Text(
+                    t('flowStage')
+                        .replaceAll('{current}', '${stage + 1}')
+                        .replaceAll('{count}', '${phases.length}'),
+                  ),
+                if (a['batch_name']?.isNotEmpty == true) Text(a['batch_name']),
                 Text(
                   '${urgent ? t(due == today ? "workDueToday" : "workOverdue") : t("due")} · $dueLabel',
                   style: TextStyle(
@@ -186,6 +218,7 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
             )
           else if (active && queueKnown && !count.needsRefresh)
             Text(units('workLeft', count.remaining)),
+          if (progressLimit != null) Notice(progressLimit),
           if (count.accepted != null && !count.complete)
             Wrap(
               spacing: 10,
@@ -208,6 +241,13 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
             ),
         ] else
           Text(total, style: Theme.of(context).textTheme.titleMedium),
+        Text(
+          pay,
+          style: const TextStyle(
+            color: KoottuColors.green,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
         if (count.hasQueue || !queueKnown)
           Panel(
             StackList([
@@ -257,14 +297,12 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
             children: [
               if (a['change_pending'] != true && a['order_status'] != 'paused')
                 FilledButton(
-                  onPressed: busy
-                      ? null
-                      : () => act(() => response(a, 'accept')),
+                  onPressed: busy ? null : () => response(a, 'accept'),
                   child: Text(t('accept')),
                 ),
               for (final d in ['decline', 'counter'])
                 OutlinedButton(
-                  onPressed: busy ? null : () => act(() => response(a, d)),
+                  onPressed: busy ? null : () => response(a, d),
                   child: Text(t(d)),
                 ),
             ],
@@ -275,11 +313,11 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
             Icons.add_task_rounded,
             busy || !queueKnown || count.needsRefresh
                 ? null
-                : () => update(a, count),
+                : () => update(a, count, jobs),
           ),
         if (simple && queueKnown && !count.needsRefresh && active)
           ReadAloud(
-            '$title. $total. ${a['status'] == 'accepted' ? '$reported. ${units("workLeft", count.remaining)}.' : t(a['status'])} ${t("due")} $dueLabel',
+            '$title. $total. ${a['status'] == 'accepted' ? '$reported. ${units("workLeft", count.remaining)}. ${progressLimit ?? ""}' : t(a['status'])} ${t("due")} $dueLabel. $pay',
           ),
       ], gap: 9),
       key: ValueKey(a['id']),
@@ -395,21 +433,13 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
         .add(const Duration(hours: 5, minutes: 30))
         .toIso8601String()
         .substring(0, 10);
-    final events = <String, List<Json>>{};
-    for (final item in queue) {
-      final id = item['progress']?['assignment_id'];
-      if (id is String) (events[id] ??= []).add(item);
-    }
-    final counts = {
-      for (final a in items)
-        a['id']: WorkCounts(a, events[a['id']] ?? const []),
-    };
+    final counts = WorkCounts.forJobs(items, queue);
     bool open(Json a) => activeAssignment(a) && !counts[a['id']]!.complete;
     int priority(Json a) {
       final count = counts[a['id']]!;
       if (count.canRetry || count.needsRefresh) return 0;
       if (!open(a)) return 3;
-      if (count.remaining == 0 ||
+      if ((a['status'] == 'accepted' && count.ready == 0) ||
           a['order_status'] == 'paused' ||
           a['change_pending'] == true ||
           a['sample_issue'] != null) {
@@ -535,7 +565,7 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
           ]),
         ),
       for (final a in visible)
-        assignment(a, counts[a['id']]!, today, queueKnown),
+        assignment(a, counts[a['id']]!, today, queueKnown, items),
       if (home && items.length > visible.length)
         OutlinedButton.icon(
           onPressed: () => c.go('/member/work'),
@@ -547,36 +577,27 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
         ActionButton(
           'myAvailability',
           Icons.event_available,
-          () => act(() async {
-            final generation = api.generation;
-            final v = await edit(c, 'myAvailability', [
-              const Input('day', 'date', kind: 'date'),
-              const Input(
-                'capacity',
-                'dailyCapacity',
-                kind: 'int',
-                max: 1000000000000,
-              ),
-              Input(
-                'skill',
-                'operation',
-                choices: {
-                  for (final k in api.me?['steps'] as List? ?? []) k: t(k),
+          busy
+              ? null
+              : () async {
+                  if (ModalRoute.of(c)?.isCurrent != true) return;
+                  final generation = api.generation;
+                  final tasks = <String>{
+                    for (final a in items.where(activeAssignment))
+                      a['operation'],
+                    for (final a in items.where(activeAssignment))
+                      ...List<String>.from(
+                        a['spec']['production_steps'] ?? const [],
+                      ),
+                    ...List<String>.from(api.me?['steps'] ?? const []),
+                  };
+                  final v = await _availability(c, tasks, today);
+                  if (v != null && mounted && generation == api.generation) {
+                    await act(() async {
+                      await api.request('POST', '/me/availability', body: v);
+                    });
+                  }
                 },
-              ),
-            ]);
-            if (v != null && mounted && generation == api.generation) {
-              await api.request(
-                'POST',
-                '/me/availability',
-                body: {
-                  'day': v['day'],
-                  'capacity': v['capacity'],
-                  'skills': [v['skill']],
-                },
-              );
-            }
-          }),
           color: KoottuColors.plum,
         ),
     ]);
@@ -628,4 +649,108 @@ class _MemberState extends ConsumerState<Member> with ApiActions {
       selected: idx,
     );
   }
+}
+
+Future<Json?> _availability(
+  BuildContext context,
+  Set<String> tasks,
+  String today,
+) {
+  final selected = <String>{};
+  String day = today;
+  int? capacity;
+  bool validate = false;
+  return showModalBottomSheet<Json>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: KoottuColors.paper,
+    constraints: const BoxConstraints(maxWidth: 520),
+    builder: (_) => StatefulBuilder(
+      builder: (c, change) {
+        final valid =
+            capacity != null && capacity! >= 0 && capacity! <= 1000000000000;
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(c).bottom),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: StackList([
+                heading(c, 'myAvailability'),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    FocusScope.of(c).unfocus();
+                    final date = await showDatePicker(
+                      context: c,
+                      initialDate: DateTime.parse(day),
+                      firstDate: DateTime.parse(today),
+                      lastDate: DateTime(9999, 12, 31),
+                    );
+                    if (c.mounted && date != null) {
+                      change(
+                        () => day = date.toIso8601String().split('T').first,
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.calendar_today_outlined),
+                  label: Text(displayCalendarDay(c, day)),
+                ),
+                TextField(
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: tr(c, 'dailyCapacity'),
+                    errorText: validate && !valid
+                        ? tr(c, 'invalidValue')
+                        : null,
+                  ),
+                  onChanged: (text) =>
+                      change(() => capacity = parseWhole(text)),
+                ),
+                Text(tr(c, 'offerSkills')),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final task in tasks)
+                      FilterChip(
+                        label: Text(taskLabel(c, task)),
+                        selected: selected.contains(task),
+                        onSelected:
+                            selected.length >= 5 && !selected.contains(task)
+                            ? null
+                            : (on) => change(() {
+                                if (on) {
+                                  selected.add(task);
+                                } else {
+                                  selected.remove(task);
+                                }
+                              }),
+                      ),
+                  ],
+                ),
+                if (validate && selected.isEmpty)
+                  Notice(tr(c, 'required'), error: true),
+                ActionButton('confirm', Icons.check_rounded, () {
+                  if (!valid || selected.isEmpty) {
+                    change(() => validate = true);
+                    return;
+                  }
+                  Navigator.pop<Json>(c, {
+                    'day': day,
+                    'capacity': capacity,
+                    'skills': selected.toList(),
+                  });
+                }),
+                TextButton(
+                  onPressed: () => Navigator.pop(c),
+                  child: Text(tr(c, 'cancel')),
+                ),
+              ]),
+            ),
+          ),
+        );
+      },
+    ),
+  );
 }

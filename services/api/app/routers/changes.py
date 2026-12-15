@@ -111,6 +111,7 @@ def analyze(c, b):
     required = sorted({c.user, *[a["member_id"] for a in affected.values()]})
     impact = {
         **effect,
+        "pay_kind": policy["rule"]["kind"],
         **b.model_dump(mode="json", exclude={"expected_version"}),
         "old_finish": f["finish"],
         "old_due": f["due"],

@@ -6,6 +6,7 @@ import '../core/language.dart';
 import '../core/session.dart';
 import '../core/theme.dart';
 import '../shared/ui.dart';
+import '../shared/product_art.dart';
 import 'voice.dart';
 
 const _views = {
@@ -311,6 +312,14 @@ class DashboardCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 16),
+            ] else if (row['product'] != null) ...[
+              ProductArt(
+                product: row['product'],
+                title: row['title'],
+                unit: row['unit'],
+                size: 52,
+              ),
+              const SizedBox(width: 12),
             ],
             Expanded(
               child: StackList([

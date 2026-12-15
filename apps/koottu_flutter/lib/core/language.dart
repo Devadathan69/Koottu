@@ -144,6 +144,16 @@ class WordsDelegate extends LocalizationsDelegate<Words> {
 
 String tr(BuildContext c, String k) => Words.of(c, k);
 
+/// Group and order task names are user data. They can also be dictionary
+/// keys such as "production", "team" or "piece". Map legacy operations
+/// explicitly and keep the original identifiers for requests and counts.
+String taskLabel(BuildContext c, String operation) => switch (operation) {
+  'production' || 'produce' => tr(c, 'opMakeProduct'),
+  'selling' || 'sell' => tr(c, 'opSellProduct'),
+  'prepare' || 'cut' || 'stitch' || 'pack' || 'deliver' => tr(c, operation),
+  _ => operation,
+};
+
 /// Unit codes share names with operations and pay policies. Only translate
 /// known units here so a group's own labels stay intact.
 String orderUnit(BuildContext c, String unit, {bool plural = false}) {

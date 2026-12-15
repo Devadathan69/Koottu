@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -88,6 +89,32 @@ class Body(BaseModel):
 
 class Version(Body):
     expected_version: Revision
+
+
+class WorkPlanPhases(Body):
+    phases: list[Annotated[list[Op], Field(min_length=1, max_length=16)]] = Field(
+        min_length=1, max_length=16
+    )
+    bottleneck: Op
+
+    @model_validator(mode="after")
+    def validate_tasks(self):
+        steps = [task for phase in self.phases for task in phase]
+        names = {
+            unicodedata.normalize("NFC", " ".join(task.split())).casefold()
+            for task in steps
+        }
+        if (
+            len(steps) > 16 or len(names) != len(steps)
+            or len(self.phases[-1]) != 1 or self.bottleneck not in steps
+            or any(re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", task) for task in steps)
+        ):
+            raise ValueError("Use distinct tasks, one final operation and one limiting task.")
+        return self
+
+
+class WorkPlan(WorkPlanPhases, Version):
+    pass
 
 
 class Login(Body):
@@ -314,6 +341,9 @@ class Assign(Version):
     quantity: Qty
     due: Day
     rate_paise: Money
+    expected_pay_kind: Literal["piece", "task", "surplus"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class Respond(Body):

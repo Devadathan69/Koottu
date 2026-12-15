@@ -10,6 +10,7 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy.orm import Session
 
 from . import db as d
+from .domain.process import effective_fields
 from .security import actor, fail
 from .receipts import open_receipt, seal
 
@@ -118,8 +119,13 @@ class Context:
         d.update(self.db, d.orders, order["id"], version=order["version"] + 1, **values)
         return {"id": order["id"], "version": order["version"] + 1}
 
-    def spec(self, order):
-        return self.row_by(d.specs, order_id=order["id"], revision=order["revision"])
+    def spec(self, order, revision=None):
+        number = revision or order["revision"]
+        spec = self.row_by(d.specs, order_id=order["id"], revision=number)
+        spec["fields"] = effective_fields(
+            spec["fields"], number, order["draft"].get("work_plans")
+        )
+        return spec
 
     def row_by(self, tab, **filters):
         row = d.one(self.db, tab, **filters)

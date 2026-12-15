@@ -30,7 +30,7 @@ class ExperienceCapacity extends StatelessWidget {
       StackList([
         subheading(c, 'skillCapacity'),
         Text(
-          tr(c, experience['skill']),
+          taskLabel(c, experience['skill']),
           style: Theme.of(c).textTheme.titleMedium,
         ),
         Text(tr(c, 'capacityNote')),
@@ -263,7 +263,11 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage>
       Panel(
         StackList([
           subheading(context, 'declaredSkills'),
-          Text(declared.isEmpty ? t('noSkills') : declared.map(t).join(' · ')),
+          Text(
+            declared.isEmpty
+                ? t('noSkills')
+                : declared.map((s) => taskLabel(context, s)).join(' · '),
+          ),
         ]),
       ),
       subheading(context, 'verifiedSkills'),
@@ -273,7 +277,7 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage>
         Panel(
           StackList([
             Text(
-              t(skill['skill']),
+              taskLabel(context, skill['skill']),
               style: Theme.of(context).textTheme.titleLarge,
             ),
             figure(context, t('verifiedOrders'), skill['completed_orders']),
@@ -290,7 +294,11 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage>
         Panel(
           StackList([
             Text(item['title'], style: Theme.of(context).textTheme.titleMedium),
-            figure(context, t(item['skill']), item['quantity']),
+            figure(
+              context,
+              taskLabel(context, item['skill']),
+              item['quantity'],
+            ),
             figure(context, t('date'), _when(context, item['completed_at'])),
             figure(context, t('inspection'), item['inspection_id']),
             if (!item['active']) Text(t('creditExcluded')),
@@ -460,7 +468,7 @@ class _CapabilityCardState extends ConsumerState<CapabilityCard> {
                       Panel(
                         StackList([
                           Text(
-                            tr(c, skill['skill']),
+                            taskLabel(c, skill['skill']),
                             style: Theme.of(c).textTheme.titleMedium,
                           ),
                           figure(

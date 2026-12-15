@@ -4,7 +4,7 @@ import sqlalchemy as sa
 
 from .. import db as d
 from ..security import fail
-from .process import production_steps
+from .process import effective_fields, production_steps
 
 
 WORK_STATES = ("in_production", "delivered", "settlement_pending", "closed", "agreed", "paused")
@@ -20,7 +20,9 @@ def proof(c, assignment):
         order["status"] not in WORK_STATES
         or not 0 < a["revision"] <= order["revision"]
         or not spec
-        or a["operation"] not in production_steps(spec["fields"])
+        or a["operation"] not in production_steps(
+            effective_fields(spec["fields"], a["revision"], order["draft"].get("work_plans"))
+        )
         or a["status"] != "accepted"
         or not d.one(c.db, d.memberships, group_id=c.group, user_id=a["member_id"], role="member")
     ):

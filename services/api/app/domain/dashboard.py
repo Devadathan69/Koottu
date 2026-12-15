@@ -10,7 +10,7 @@ from .. import db as d
 from ..security import fail
 from .batches import OPEN_CHANGES
 from .financial_year import IST
-from .process import production_steps
+from .process import effective_fields, production_steps
 
 
 def _ledger(db, group):
@@ -139,6 +139,7 @@ def _queue(c, today):
             "buyer_due_paise": buyer, "worker_due_paise": worker,
             "due": due, "time": slot, "deadline": deadline,
             "quantity": fields.get("quantity"), "unit": fields.get("unit"),
+            "product": fields.get("product"),
         }
 
 
@@ -167,11 +168,17 @@ def overview(c):
     b, s = d.batches.c, d.specs.c
     completed = defaultdict(int)
     if page:
-        query = sa.select(b.order_id, b.counts, s.fields).select_from(d.batches).join(
+        o = d.orders.c
+        query = sa.select(
+            b.order_id, b.revision, b.counts, s.fields, o.draft["work_plans"]
+        ).select_from(d.batches).join(
             d.specs, sa.and_(s.group_id == b.group_id, s.order_id == b.order_id,
                             s.revision == b.revision)
+        ).join(
+            d.orders, sa.and_(o.group_id == b.group_id, o.id == b.order_id)
         ).where(b.group_id == c.group, b.order_id.in_([r["id"] for r in page]))
-        for oid, counts, fields in c.db.execute(query):
+        for oid, revision, counts, fields, plans in c.db.execute(query):
+            fields = effective_fields(fields, revision, plans)
             completed[oid] += counts.get("accepted", {}).get(production_steps(fields)[-1], 0)
     return {
         "day": today.isoformat(),

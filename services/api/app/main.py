@@ -18,6 +18,7 @@ from . import db as d, schemas as s
 from .app_links import android_associations
 from .context import api
 from .routers import experience, finance, payouts  # noqa: F401
+from .routers.task_suggestions import SuggestionRateLimit
 from .routers import agent, assisted, changes, exports, identity, media, orders, production  # noqa: F401
 from .security import demo_jwt, fail
 from .settings import Settings, phone_login_enabled
@@ -43,6 +44,7 @@ def create_app(settings=None):
     app = FastAPI(title="Koottu operations API", version="0.1.0", lifespan=lifespan)
     app.state.settings = config
     app.state.engine = engine
+    app.state.task_preview_limit = SuggestionRateLimit()
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[x.strip() for x in config.origins.split(",")],

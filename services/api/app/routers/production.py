@@ -7,7 +7,7 @@ from ..domain.engines import account, distribute
 from ..security import fail
 from .orders import latest
 
-from ..domain.process import production_steps
+from ..domain.process import production_steps, predecessor_remaining
 from ..domain import experience, payouts
 
 
@@ -70,13 +70,12 @@ def report(c, batch_id, b):
     if sum(r["delta"] - r["rejected"] for r in history) + b.delta > a["quantity"]:
         fail(409, "assignment_quantity_exceeded")
     op = a["operation"]
-    steps = production_steps(c.spec(o)["fields"])
-    idx = steps.index(op)
+    fields = c.spec(o)["fields"]
+    if op not in production_steps(fields):
+        fail(409, "unknown_stage")
     counts = batch["counts"]
     reported = dict(counts.get("reported", {}))
-    accepted = counts.get("accepted", {})
-    prior = batch["quantity"] if idx == 0 else accepted.get(steps[idx - 1], 0)
-    if reported.get(op, 0) - counts.get("rejected", {}).get(op, 0) + b.delta > prior:
+    if b.delta > predecessor_remaining(fields, batch, op):
         fail(409, "predecessor_quantity_exceeded")
     reported[op] = reported.get(op, 0) + b.delta
     pid = d.insert(
@@ -185,13 +184,19 @@ def inspect_work(c, b):
     c.emit(c.group, o["id"], "work_inspected", {"inspection_id": iid}, [a["member_id"]])
     if b.accepted and accepted_total == a["quantity"]:
         experience.record(c, a)
-    delivered = sum(
-        row["counts"].get("accepted", {}).get(production_steps(c.spec(o)["fields"])[-1], 0)
-        for row in d.rows(c.db, d.batches, order_id=o["id"])
-    )
+    fields = c.spec(o)["fields"]
+    # An amendment carries unfinished work into new lots. Count the completed
+    # units exactly once using the final task of each lot's own revision.
+    endings = {o["revision"]: production_steps(fields)[-1]}
+    delivered = 0
+    for row in d.rows(c.db, d.batches, group_id=c.group, order_id=o["id"]):
+        revision = row["revision"]
+        if revision not in endings:
+            endings[revision] = production_steps(c.spec(o, revision)["fields"])[-1]
+        delivered += row["counts"].get("accepted", {}).get(endings[revision], 0)
     return c.bump(
         o,
-        status="delivered" if delivered == c.spec(o)["fields"]["quantity"] else o["status"],
+        status="delivered" if delivered == fields["quantity"] else o["status"],
     )
 
 

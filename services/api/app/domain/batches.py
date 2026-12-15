@@ -118,6 +118,7 @@ def commitments(c, order, states):
         if a["quantity"] > inspected:
             result[a["id"]] = {
                 "member_id": a["member_id"],
+                "pay_kind": c.local(d.policies, a["policy_id"])["rule"]["kind"],
                 "remaining": a["quantity"] - inspected,
                 "batch_id": lot,
                 "affected": by_id[lot]["affected"],

@@ -16,6 +16,7 @@ class WorkCounts {
   final int total, reported, local, rejected, blocked;
   final int? accepted;
   final bool uploading, canRetry, needsRefresh;
+  final int ready;
 
   int get remaining => math.max(0, total - reported - local);
   int get awaiting => accepted == null ? 0 : math.max(0, reported - accepted!);
@@ -32,6 +33,7 @@ class WorkCounts {
     this.uploading,
     this.canRetry,
     this.needsRefresh,
+    this.ready,
   );
 
   factory WorkCounts(Json job, Iterable<Json> queue) {
@@ -78,6 +80,8 @@ class WorkCounts {
           blocked += delta;
       }
     }
+    final unseen = sent - (job['reported'] as int) + local;
+    final limit = job['predecessor_remaining'] as int? ?? total;
     return WorkCounts._(
       total,
       sent,
@@ -88,8 +92,59 @@ class WorkCounts {
       uploading,
       retry,
       refresh,
+      math.max(0, math.min(total - sent - local, limit - unseen)),
     );
   }
+
+  // Two assignments of the same task can draw from the same approved work.
+  // Parallel tasks draw independently. Never share the limit across batches.
+  static Map<String, WorkCounts> forJobs(List<Json> jobs, List<Json> queue) {
+    final events = <String, List<Json>>{};
+    for (final item in queue) {
+      final id = item['progress']?['assignment_id'];
+      if (id is String) (events[id] ??= []).add(item);
+    }
+    final result = <String, WorkCounts>{};
+    final reserved = <(String, String), int>{};
+    for (final job in jobs) {
+      final id = job['id'] as String;
+      final count = result[id] = WorkCounts(job, events[id] ?? const []);
+      final batch = job['batch_id'];
+      if (batch is! String) continue;
+      final key = (batch, job['operation'] as String);
+      final unseen = count.reported - (job['reported'] as int) + count.local;
+      reserved[key] = (reserved[key] ?? 0) + unseen;
+    }
+    for (final job in jobs) {
+      final limit = job['predecessor_remaining'];
+      if (limit is! int) continue;
+      final key = (job['batch_id'], job['operation']);
+      final ready = math.max(0, limit - (reserved[key] ?? 0));
+      final c = result[job['id']]!;
+      if (ready < c.ready) {
+        result[job['id']] = WorkCounts._(
+          c.total,
+          c.reported,
+          c.local,
+          c.accepted,
+          c.rejected,
+          c.blocked,
+          c.uploading,
+          c.canRetry,
+          c.needsRefresh,
+          ready,
+        );
+      }
+    }
+    return result;
+  }
+
+  String readyLabel(BuildContext c, String? unit) => ready == 0
+      ? tr(c, 'offerWait')
+      : tr(
+          c,
+          'offerReady',
+        ).replaceAll('{quantity}', orderQuantity(c, ready, unit));
 }
 
 /// Recognize one clear positive count. Time, money, fractions, corrections
@@ -195,6 +250,8 @@ class _ProgressReviewState extends ConsumerState<ProgressReview> {
         issue = 'invalid_quantity';
       } else if (n > widget.counts.remaining) {
         issue = 'assignment_quantity_exceeded';
+      } else if (n > widget.counts.ready) {
+        issue = 'offerLimit';
       } else {
         issue = null;
         review = n;
@@ -217,7 +274,7 @@ class _ProgressReviewState extends ConsumerState<ProgressReview> {
               .replaceAll('{count}', '${counts.total - counts.remaining + n}')
               .replaceAll('{total}', '${counts.total}')
               .replaceAll('{remaining}', '${counts.remaining - n}');
-    final title = '${job["title"]} · ${t(job["operation"])}';
+    final title = '${job["title"]} · ${taskLabel(c, job["operation"])}';
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(c).bottom),
       child: SafeArea(
@@ -234,6 +291,8 @@ class _ProgressReviewState extends ConsumerState<ProgressReview> {
                 Text(job['batch_name']),
               if (n == null) ...[
                 Text(t('workLeft').replaceAll('{n}', '${counts.remaining}')),
+                if (counts.ready < counts.remaining)
+                  Text(counts.readyLabel(c, job['spec']['unit'])),
                 VoiceCapture(
                   'progress:${job["id"]}',
                   onSpeech,
@@ -266,7 +325,16 @@ class _ProgressReviewState extends ConsumerState<ProgressReview> {
                         labelText: t('newUnits'),
                         helperText: t('newUnitsHint'),
                         helperMaxLines: 5,
-                        errorText: issue == null ? null : t(issue!),
+                        errorText: issue == null
+                            ? null
+                            : t(issue!).replaceAll(
+                                '{quantity}',
+                                orderQuantity(
+                                  c,
+                                  counts.ready,
+                                  job['spec']['unit'],
+                                ),
+                              ),
                         errorMaxLines: 5,
                       ),
                       onChanged: (_) {

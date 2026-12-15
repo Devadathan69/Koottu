@@ -6,6 +6,7 @@ import '../core/notification_route.dart';
 import '../core/session.dart';
 import '../core/theme.dart';
 import '../shared/forms.dart';
+import '../shared/product_art.dart';
 import '../shared/ui.dart';
 import 'member_invitation.dart';
 import 'dashboard.dart';
@@ -264,20 +265,13 @@ class _LeaderState extends ConsumerState<Leader> with ApiActions {
         child: Panel(
           Row(
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: o['unit'] == 'bag'
-                    ? Image.asset(
-                        'assets/bag_v2.png',
-                        width: 48,
-                        height: 64,
-                        fit: BoxFit.contain,
-                      )
-                    : const Icon(
-                        Icons.inventory_2_outlined,
-                        size: 36,
-                        color: KoottuColors.green,
-                      ),
+              ProductArt(
+                product: o['product'],
+                title: o['title'],
+                unit: o['unit'],
+                business:
+                    o['business_type'] ?? api.me?['group']?['business_type'],
+                size: 54,
               ),
               const SizedBox(width: 13),
               Expanded(

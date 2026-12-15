@@ -7,6 +7,7 @@ import '../core/language.dart';
 import '../core/session.dart';
 import '../core/theme.dart';
 import '../shared/forms.dart';
+import '../shared/product_art.dart';
 import '../shared/ui.dart';
 import 'guided_questions.dart';
 import 'voice.dart';
@@ -272,10 +273,24 @@ class _OrderStarterState extends ConsumerState<OrderStarter> with ApiActions {
               ),
               Text(fields['buyer_email']),
               const Divider(),
-              subheading(context, 'product'),
-              Text(
-                fields['product'],
-                style: Theme.of(context).textTheme.titleMedium,
+              Row(
+                children: [
+                  ProductArt(
+                    product: fields['product'],
+                    unit: fields['unit'],
+                    business: selected?.name,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: StackList([
+                      subheading(context, 'product'),
+                      Text(
+                        fields['product'],
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ], gap: 4),
+                  ),
+                ],
               ),
             ], gap: 5),
           ),
