@@ -1,0 +1,39 @@
+name: Verify pilot proxy
+on:
+  push:
+    paths:
+      - 'infra/compose.field.yml'
+      - 'infra/Caddyfile'
+      - 'infra/aws/koottu-deploy.sh'
+      - '.github/workflows/proxy.yml'
+permissions:
+  contents: read
+jobs:
+  proxy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate the single and dual domain configurations
+        env:
+          KOOTTU_HOST: koottu.example
+          KOOTTU_FIELD_ENV_FILE: ${{ github.workspace }}/.env.example
+          KOOTTU_MIGRATION_URL: postgresql://placeholder
+          RELEASE_TAG: config-check
+        run: |
+          set -euo pipefail
+          bash -n infra/aws/koottu-deploy.sh
+          for alias in '' previous.example; do
+            export KOOTTU_LEGACY_HOST="$alias"
+            names=$(docker compose -f infra/compose.field.yml config --format json |
+              jq -er '.services.https.environment.KOOTTU_HOST')
+            test "$names" = "koottu.example${alias:+, $alias}"
+            docker run --rm --network none -e KOOTTU_HOST="$names" \
+              -v "$PWD/infra/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine \
+              caddy adapt --config /etc/caddy/Caddyfile --validate > "$RUNNER_TEMP/routes.json"
+            expected=$(echo "$names" | jq -R 'split(", ") | sort')
+            jq -e --argjson expected "$expected" \
+              '[.. | objects | .host? // empty | .[]] | unique == $expected' "$RUNNER_TEMP/routes.json"
+          done

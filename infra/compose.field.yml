@@ -37,7 +37,9 @@ services:
   https:
     image: caddy:2-alpine
     environment:
-      KOOTTU_HOST: ${KOOTTU_HOST:?Set the DNS hostname}
+      # Caddy expands the two addresses into the same HTTPS site. Both apps
+      # keep their original method, body and browser origin on every request.
+      KOOTTU_HOST: "${KOOTTU_HOST:?Set the DNS hostname}${KOOTTU_LEGACY_HOST:+, }${KOOTTU_LEGACY_HOST:-}"
     restart: unless-stopped
     ports: ['80:80','443:443']
     volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, certs:/data, caddyconfig:/config]
