@@ -144,3 +144,8 @@ jobs:
           done
           echo "Timed out waiting for SSM command $command_id." >&2
           exit 1
+      - name: Check both Koottu sites after deployment
+        run: |
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA" || exit 0
+          python -m pip install httpx==0.28.1
+          python scripts/check_pilot_hosts.py
