@@ -42,7 +42,10 @@ def test_dashboard_uses_group_and_current_totals_only(person, web):
 
 
 def test_due_priority_clock_pagination_and_review_queue(person, web, monkeypatch):
+    # Demo tokens use d.now() for expiry, while PyJWT validates against real time.
+    # Authenticate both groups before freezing the dashboard clock.
     lead = person("leader")
+    other = person("other")
     # A minute after midnight in India, while UTC is still on December 15.
     now = datetime(2026, 12, 15, 18, 31, tzinfo=timezone.utc)
     monkeypatch.setattr(d, "now", lambda: now)
@@ -73,7 +76,7 @@ def test_due_priority_clock_pagination_and_review_queue(person, web, monkeypatch
     (review,) = lead.get(PATH + "?view=reviews")["items"]
     assert review["id"] == key("quote") and review["action"] == "quote"
     assert review["buyer_due_paise"] == 0
-    person("other").get(PATH + "?cursor=" + first["next_cursor"], 409)
+    other.get(PATH + "?cursor=" + first["next_cursor"], 409)
     lead.get(PATH + "?view=unknown", 422)
 
 
