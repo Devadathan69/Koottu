@@ -10,10 +10,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Devadathan69/Koottu/releases/download/v0.1.0/Koottu-v0.1.0.apk"><strong>Download Android APK</strong></a> &nbsp; · &nbsp;
-  <a href="https://koottu-staging.devadathan.cv"><strong>Try the web pilot</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/Devadathan69/Koottu/releases/download/v0.1.1/Koottu-v0.1.1.apk"><strong>Download Android APK</strong></a> &nbsp; · &nbsp;
+  <a href="https://koottu.devadathan.cv"><strong>Try the web pilot</strong></a> &nbsp; · &nbsp;
   <a href="#run-the-local-demo">Run locally</a> &nbsp; · &nbsp;
-  <a href="https://github.com/Devadathan69/Koottu/releases/tag/v0.1.0">Release notes</a>
+  <a href="https://github.com/Devadathan69/Koottu/releases/tag/v0.1.1">Release notes</a>
 </p>
 
 <p align="center">
@@ -45,9 +45,11 @@ In the [sample order](docs/DEMO_GUIDE.md), a college orders **300 cloth bags at 
 
 ## Try the pilot
 
-The [signed Android app](https://github.com/Devadathan69/Koottu/releases/download/v0.1.0/Koottu-v0.1.0.apk) and [web app](https://koottu-staging.devadathan.cv) connect to the same **staging** environment. Sign in with a verified mobile number or email. Use sample orders and keep personal buyer details out of tests.
+The [signed Android app](https://github.com/Devadathan69/Koottu/releases/download/v0.1.1/Koottu-v0.1.1.apk) and [web app](https://koottu.devadathan.cv) connect to the same **staging** environment. Sign in with a verified mobile number or email. Use sample orders and keep personal buyer details out of tests.
 
-1. On Android 7.0 or later, download **Koottu-v0.1.0.apk** from [GitHub Releases](https://github.com/Devadathan69/Koottu/releases/tag/v0.1.0). The release includes the SHA-256 checksum and signing certificate fingerprint.
+**Already using Koottu?** Install the APK over your current version. On the web, sync pending work at the [original address](https://koottu-staging.devadathan.cv) before signing in at the new address. Existing links continue to work.
+
+1. On Android 7.0 or later, download **Koottu-v0.1.1.apk** from [GitHub Releases](https://github.com/Devadathan69/Koottu/releases/tag/v0.1.1). The release includes the SHA-256 checksum and signing certificate fingerprint.
 2. Open **Group leader → New order**. Try “100 portions of chicken mandhi in sealed boxes at ₹180 each.” Check the details, add a due date and review the quotation.
 3. Open **Suggest tasks**. Check which steps can run together, such as washing rice and preparing chicken. Save the plan and review a member’s pay before sending an offer.
 
@@ -157,7 +159,7 @@ The [CI workflow](.github/workflows/check.yml) also exercises the migrated Postg
 | For | Start here |
 | --- | --- |
 | Running a pilot | [Field test guide (PDF)](docs/Koottu_Field_Test_Guide.pdf) · [Participant consent and observations](docs/PILOT_GUIDE.md) · [November readiness review](docs/FIELD_READINESS.md) |
-| Operating a deployment | [Field deployment](docs/FIELD_DEPLOYMENT.md) · [Environment](docs/ENVIRONMENT.md) · [Mobile sign-in](docs/MOBILE_SIGN_IN.md) · [Worker operations](docs/WORKER_OPERATIONS.md) |
+| Operating a deployment | [Field deployment](docs/FIELD_DEPLOYMENT.md) · [Pilot domains](docs/PILOT_DOMAIN.md) · [Environment](docs/ENVIRONMENT.md) · [Mobile sign-in](docs/MOBILE_SIGN_IN.md) · [Worker operations](docs/WORKER_OPERATIONS.md) |
 | Developing and testing | [Demo walkthrough](docs/DEMO_GUIDE.md) · [API contracts](docs/API.md) · [Test guide](docs/TESTING.md) · [API tests](services/api/tests) |
 
 [Report a bug](https://github.com/Devadathan69/Koottu/issues/new) with the role, language, device and steps to reproduce it. Use sample data and remove phone numbers, private links and payment details from screenshots.
