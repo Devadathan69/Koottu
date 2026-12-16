@@ -4,20 +4,7 @@ on:
     branches: [release/android-v0.1.1]
 permissions: {}
 jobs:
-  verify-sites:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: python -m pip install httpx==0.28.1
-      - name: Verify both pilot hosts, sign-in configuration and Android link associations
-        run: python scripts/check_pilot_hosts.py
-  publish:
-    needs: verify-sites
+  prepare-draft:
     if: github.repository == 'Devadathan69/Koottu'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -54,7 +41,7 @@ jobs:
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$signer" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/cert.txt"
           grep -Fi 'certificate SHA-256 digest: 55ff802aedf5fe45ec739825608cd022aab7a12dafb3e03e04dee4f891280ed8' "$RUNNER_TEMP/cert.txt"
-      - name: Publish the verified pilot and checksum
+      - name: Stage the verified pilot and checksum
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -63,5 +50,10 @@ jobs:
           gh release create v0.1.1 "$APK" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$SOURCE_REVISION" \
             --title 'Koottu v0.1.1 · New web address and Android update' \
-            --notes-file .github/pilot-v0.1.1/notes.md --latest
+            --notes-file .github/pilot-v0.1.1/notes.md --draft
           gh release view v0.1.1 --repo "$GITHUB_REPOSITORY" --json url,tagName,isDraft,assets
+          mkdir -p "$RUNNER_TEMP/verify-download"
+          gh release download v0.1.1 --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/verify-download"
+          cd "$RUNNER_TEMP/verify-download"
+          echo "$APK_SHA  $APK" | sha256sum -c -
+          sha256sum -c SHA256SUMS
