@@ -48,7 +48,12 @@ test('the offline shell caches only public files and survives disconnection', as
   assert.equal(serve('v1/review/private-token'),undefined);
   assert.equal(serve('assets/private',{Authorization:'Bearer test'}),undefined);
   // Discover a new build without mixing its program with the active build's fonts or words.
-  const assets = ['main.dart.js', 'assets/fonts/MaterialIcons-Regular.otf', 'assets/lib/l10n/app_ml.arb'];
+  const assets = [
+    'main.dart.js', 'assets/fonts/MaterialIcons-Regular.otf',
+    'assets/packages/cupertino_icons/assets/CupertinoIcons.ttf',
+    ...['en','ml','hi','ta','kn','te'].map(code => 'assets/lib/l10n/app_'+code+'.arb'),
+    ...['Malayalam','Devanagari','Tamil','Kannada','Telugu'].map(name => 'assets/assets/fonts/NotoSans'+name+'.ttf')
+  ];
   async function installed(filename) {
     const response = await serve(filename);
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), fs.readFileSync(path.join(release,filename)));
@@ -58,6 +63,13 @@ test('the offline shell caches only public files and survives disconnection', as
   for (const file of assets) await installed(file);
   unavailable=true;
   for (const file of [...assets, 'index.html', 'flutter_bootstrap.js']) await installed(file);
+  for (const route of ['#/welcome', '#/member/home', 'index.html#/leader/orders', '?v=2#/settings']) {
+    const response = await serve(route);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), fs.readFileSync(path.join(release, 'index.html')));
+    assert.equal(cached.has(origin+route), false);
+  }
+  assert.equal(serve('v1/orders#/welcome'), undefined);
+  assert.equal(serve('join#/invite/test-only'), undefined);
   for (const filename of ['welcome_v2.png','assisted_v2.png','bag_v2.png','landscape_v2.png','mark.webp','community.webp','backwaters.webp']) {
     assert.ok((await (await serve('assets/assets/'+filename)).arrayBuffer()).byteLength > 0);
   }

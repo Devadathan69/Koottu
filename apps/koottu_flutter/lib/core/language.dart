@@ -100,7 +100,19 @@ class Words {
           if (item.value is String && (item.value as String).trim().isNotEmpty)
             item.key: item.value,
       };
-  static const locales = [Locale('en'), Locale('ml'), Locale('hi')];
+  // Keep the picker and Flutter's locale resolution in sync. Each name is
+  // always shown in its own script so users can switch back independently.
+  static const languageNames = {
+    'en': 'English',
+    'ml': 'മലയാളം',
+    'hi': 'हिन्दी',
+    'ta': 'தமிழ்',
+    'kn': 'ಕನ್ನಡ',
+    'te': 'తెలుగు',
+  };
+  static final locales = List<Locale>.unmodifiable(
+    languageNames.keys.map(Locale.new),
+  );
   static String of(BuildContext context, String key) =>
       Localizations.of<Words>(context, Words)?.values[key]?.toString() ?? key;
 }
@@ -109,9 +121,9 @@ class WordsDelegate extends LocalizationsDelegate<Words> {
   const WordsDelegate();
   @override
   bool isSupported(Locale locale) =>
-      Words.locales.contains(Locale(locale.languageCode));
+      Words.languageNames.containsKey(locale.languageCode);
   Future<Map<String, dynamic>> _dictionary(String code) async {
-    // Keep all three small dictionaries on the same loading path. loadString
+    // Keep all dictionaries on the same loading path. loadString
     // switches to an isolate once a translated bundle crosses 50 KiB.
     try {
       final bytes = await rootBundle.load('lib/l10n/app_$code.arb');

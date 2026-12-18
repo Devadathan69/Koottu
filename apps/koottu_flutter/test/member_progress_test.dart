@@ -325,8 +325,14 @@ void main() {
       'മുപ്പത് ബാഗ് തയ്ച്ചു',
       '൩൦ തയ്ച്ചു',
       '३० बैग पूरे हुए',
+      '௩௦ பைகள் தைத்தேன்',
+      'முப்பது பைகள் தைத்தேன்',
+      '೩೦ ಚೀಲಗಳನ್ನು ಹೊಲಿದೆ',
+      'ಮೂವತ್ತು ಚೀಲಗಳನ್ನು ಹೊಲಿದೆ',
+      '౩౦ సంచులు కుట్టాను',
+      'ముప్పై సంచులు కుట్టాను',
     ]) {
-      expect(progressCount(speech), '30');
+      expect(progressCount(speech), '30', reason: speech);
     }
     for (final speech in [
       '20 out of 50',
@@ -340,6 +346,28 @@ void main() {
       '-1',
       '0',
       'നാലും അഞ്ചും',
+      '௫ பைகள் மீதம்',
+      'மூன்று மணி நேரம்',
+      'ஐந்து அல்ல',
+      '௫ பைகள் முடிக்கவில்லை',
+      'இருபத்து ஐந்து',
+      '௧௦ ரூபாய்',
+      '೫ ಬಾಕಿ ಇದೆ',
+      'ಮೂರು ಗಂಟೆ',
+      'ಐದು ಅಲ್ಲ',
+      '೫ ಚೀಲಗಳನ್ನು ಹೊಲಿದಿಲ್ಲ',
+      'ಇಪ್ಪತ್ತ ಐದು',
+      'ಹತ್ತು ರೂಪಾಯಿ',
+      '౫ మిగిలి ఉన్నాయి',
+      'మూడు గంటలు',
+      'ఐదు కాదు',
+      '౫ సంచులు కుట్టలేదు',
+      'ఇరవై ఐదు',
+      'పది రూపాయలు',
+      'ಐದು ಚೀಲಗಳು, ೩ ಪ್ಯಾಕೆಟ್',
+      '౧.౫',
+      '-௨',
+      '೫%',
     ]) {
       expect(progressCount(speech), isNull, reason: speech);
     }
@@ -400,7 +428,7 @@ void main() {
     expect(member.updates, isEmpty);
   });
 
-  for (final lang in ['en', 'hi', 'ml']) {
+  for (final lang in Words.locales.map((locale) => locale.languageCode)) {
     testWidgets('narrow large-text member review in $lang', (t) async {
       final strings = (await const _Words().load(Locale(lang))).values;
       final member = _FakeMember()

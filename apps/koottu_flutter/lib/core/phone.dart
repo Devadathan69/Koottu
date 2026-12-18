@@ -1,9 +1,10 @@
 import 'api_issue.dart';
+import 'digits.dart';
 
 /// The pilot SMS route serves Indian mobile numbers. Keep the E.164 value stable
 /// across sign-in, OTP verification and the contact attached to an invitation.
 String normalizeMobile(String raw) {
-  final value = raw.trim().replaceAll(RegExp(r'[\s()-]'), '');
+  final value = normalizeDigits(raw.trim()).replaceAll(RegExp(r'[\s()-]'), '');
   final match = RegExp(r'^(?:\+?91|0)?([6-9][0-9]{9})$').firstMatch(value);
   if (match == null) throw const ApiIssue('invalid_mobile', 422);
   return '+91${match.group(1)!}';
@@ -20,7 +21,7 @@ bool confirmedMobile(dynamic user, String uid, String phone) =>
     (user['phone'] == phone || user['phone'] == phone.substring(1));
 
 String smsCode(String raw) {
-  final value = raw.trim();
+  final value = normalizeDigits(raw.trim());
   if (!RegExp(r'^[0-9]{6}$').hasMatch(value)) {
     throw const ApiIssue('invalid_sms_code', 422);
   }

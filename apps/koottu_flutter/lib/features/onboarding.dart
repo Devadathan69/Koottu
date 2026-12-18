@@ -9,6 +9,8 @@ import '../shared/forms.dart';
 import '../shared/ui.dart';
 import 'mobile_challenge.dart';
 
+export '../shared/ui.dart' show LanguageMenu;
+
 String landing(String role) => switch (role) {
   'leader' => '/leader/home',
   'member' => '/member/home',
@@ -27,48 +29,6 @@ const roleColors = {
   'buyer': KoottuColors.blue,
   'operator': KoottuColors.amber,
 };
-
-class LanguageMenu extends ConsumerWidget {
-  const LanguageMenu({super.key});
-  @override
-  Widget build(BuildContext c, WidgetRef ref) => PopupMenuButton<String>(
-    tooltip: tr(c, 'language'),
-    onSelected: (v) async {
-      try {
-        await ref.read(sessionProvider).setLanguage(v);
-      } catch (e) {
-        if (c.mounted) {
-          ScaffoldMessenger.of(
-            c,
-          ).showSnackBar(SnackBar(content: Text(humanError(c, e))));
-        }
-      }
-    },
-    itemBuilder: (_) => [
-      for (final e in {'en': 'English', 'ml': 'മലയാളം', 'hi': 'हिन्दी'}.entries)
-        PopupMenuItem(value: e.key, child: Text(e.value)),
-    ],
-    child: Padding(
-      padding: const EdgeInsets.all(12),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.language, size: 20),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              {'en': 'English', 'ml': 'മലയാളം', 'hi': 'हिन्दी'}[ref
-                      .watch(sessionProvider)
-                      .language] ??
-                  'English',
-            ),
-          ),
-          const Icon(Icons.expand_more, size: 18),
-        ],
-      ),
-    ),
-  );
-}
 
 class Welcome extends ConsumerWidget {
   const Welcome({super.key});

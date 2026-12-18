@@ -112,6 +112,25 @@ def consent(u):
     return u("POST", "/me/consent", {"name": "Participant", "version": "pilot-1", "agree": True})
 
 
+@pytest.mark.parametrize("locale", ["ta", "kn", "te"])
+def test_consent_records_first_language_without_resetting_legacy_requests(field, locale):
+    _, new = field
+    first, _ = new()
+    form = {"name": "Participant", "version": "pilot-1", "agree": True}
+    first("POST", "/me/consent", {**form, "locale": "unexpected"}, 422)
+    assert first("GET", "/me")["needs_consent"]
+    first("POST", "/me/consent", {**form, "locale": locale})
+    assert first("GET", "/me")["profile"]["locale"] == locale
+    consent(first)
+    assert first("GET", "/me")["profile"]["locale"] == locale
+
+    legacy, _ = new()
+    key = str(uuid4())
+    recorded = legacy("POST", "/me/consent", form, idem=key)
+    assert legacy("POST", "/me/consent", {**form, "locale": None}, idem=key) == recorded
+    assert legacy("GET", "/me")["profile"]["locale"] == "en"
+
+
 @pytest.fixture
 def invitation_group(field):
     web, new = field

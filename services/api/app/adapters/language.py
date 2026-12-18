@@ -1,14 +1,19 @@
 import base64
 import os
 import re
+from typing import get_args
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..domain.order_terms import (
+    ADVANCE, COUNT, NEGATED, RATE, TOTAL, ZERO_ADVANCE, amount, supported_number,
+)
+from ..schemas import LOCAL_DIGITS, Locale
 from ..security import fail
 from . import llm
 
-LOCALES = {"en": "en-IN", "ml": "ml-IN", "hi": "hi-IN"}
+LOCALES = {code: f"{code}-IN" for code in get_args(Locale)}
 
 
 class Extraction(BaseModel):
@@ -57,23 +62,24 @@ def extract(source, language, *, allow_local=False):
         except ValueError:
             fail(503, "ai_unavailable_use_form")
         return {**data.model_dump(), "provider": "configured_llm", "requires_confirmation": True}
-    quantities = re.findall(
-        r"(?<![\d.])(\d+)\s*(?:cloth\s+)?(?:bags?\b|pieces?\b|ബാഗ്|ബാഗുകൾ|बैग)", source, re.I
-    )
-    rates = re.findall(
-        r"(?:₹|INR\s*|Rs\.?\s*)(\d+(?:\.\d{1,2})?)\s*(?:each|per|വീതം|प्रति)",
-        source,
-        re.I,
-    )
-    from decimal import Decimal
-
-    negated = bool(re.search(r"\b(?:not|no|don't|never)\b|വേണ്ട|അല്ല|ഇല്ല|नहीं|मत", source, re.I))
-    quantity = int(quantities[0]) if (
-        len(quantities) == 1 and len(quantities[0]) <= 8 and not negated
-    ) else None
-    rate = int(Decimal(rates[0]) * 100) if (
-        len(rates) == 1 and len(rates[0]) <= 14 and not negated
-    ) else None
+    # Use the same unit and INR vocabulary as the guided chat, including for
+    # code-switched orders. A draft can never confirm a quantity or price.
+    text = source.translate(LOCAL_DIGITS)
+    quantity = rate = None
+    if not NEGATED.search(ZERO_ADVANCE.sub("", text)):
+        quantities = list(re.finditer(COUNT, text, re.I))
+        rates = list(re.finditer(RATE, text, re.I))
+        if len(quantities) == 1:
+            match = quantities[0]
+            digits = match[1].replace(",", "")
+            if len(digits) <= 8 and supported_number(text, *match.span(1), "quantity"):
+                quantity = int(digits)
+        if len(rates) == 1:
+            match = rates[0]
+            if supported_number(text, *match.span(match.lastgroup), "price_paise") and not re.search(
+                rf"(?:{ADVANCE}|{TOTAL})\s*[:=]?\s*$", text[:match.start()], re.I
+            ):
+                rate = amount(match["after"] or match["before"])
     if quantity is not None and not 0 < quantity <= 10000000:
         quantity = None
     if rate is not None and not 0 < rate <= 10**12:

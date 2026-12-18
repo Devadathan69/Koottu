@@ -5,10 +5,11 @@ const staticFiles = [
   './', 'index.html', 'flutter_bootstrap.js', 'main.dart.js', 'device_voice.js',
   'manifest.json', 'drift_worker.js', 'sqlite3.wasm',
   'assets/FontManifest.json', 'assets/AssetManifest.bin.json', 'assets/fonts/MaterialIcons-Regular.otf',
+  'assets/packages/cupertino_icons/assets/CupertinoIcons.ttf',
   'assets/assets/mark.webp', 'assets/assets/community.webp', 'assets/assets/backwaters.webp',
   ...['welcome','assisted','bag','landscape'].map(name => 'assets/assets/'+name+'_v2.png'),
-  ...['NotoSans-Regular','NotoSans-Bold','NotoSansMalayalam','NotoSansDevanagari'].map(name => 'assets/assets/fonts/'+name+'.ttf'),
-  ...['en','ml','hi'].map(code => 'assets/lib/l10n/app_'+code+'.arb'),
+  ...['-Regular','-Bold','Malayalam','Devanagari','Tamil','Kannada','Telugu'].map(name => 'assets/assets/fonts/NotoSans'+name+'.ttf'),
+  ...['en','ml','hi','ta','kn','te'].map(code => 'assets/lib/l10n/app_'+code+'.arb'),
   ...['', 'chromium/'].flatMap(dir => ['canvaskit.js', 'canvaskit.wasm'].map(file => 'canvaskit/'+dir+file))
 ];
 async function installShell() {
@@ -35,7 +36,9 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET' || !request.url.startsWith(scopeUrl) || request.headers.has('Authorization')) return;
-  const file = request.url.slice(scopeUrl.length).split('?')[0];
+  // Chromium includes the Flutter route fragment on navigations. Only the
+  // public file path belongs in the shell cache, never a route or invite code.
+  const file = request.url.slice(scopeUrl.length).split(/[?#]/, 1)[0];
   if (file && !staticFiles.includes(file) && !/^(assets|canvaskit|icons)\//.test(file)) return;
   event.respondWith((async () => {
     const cache = await caches.open(cacheName);

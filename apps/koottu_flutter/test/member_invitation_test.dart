@@ -260,7 +260,7 @@ void main() {
     expect(find.text(word('copyLink')), findsNothing);
   });
 
-  for (final lang in ['en', 'ml', 'hi']) {
+  for (final lang in Words.languageNames.keys) {
     testWidgets('large $lang text with keyboard at 320px stays scrollable', (
       t,
     ) async {

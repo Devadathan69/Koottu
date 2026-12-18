@@ -4,6 +4,33 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+test('push selects a generic localized reminder and ignores private text', async () => {
+  const handlers = {};
+  let notification;
+  vm.runInNewContext(
+    fs.readFileSync(path.join(__dirname, '../web/firebase-messaging-sw.js'), 'utf8'),
+    {self: {
+      addEventListener(type, fn) { handlers[type] = fn; },
+      registration: { async showNotification(title, options) { notification = options; } },
+    }},
+  );
+  for (const [locale, match] of [
+    ['ta', /செய்தி/], ['kn', /ಸಂದೇಶ/], ['te', /సందేశ/], ['hi', /संदेश/], ['ml', /സന്ദേശ/],
+    ['en', /Open Koottu/], ['unknown', /Open Koottu/], ['__proto__', /Open Koottu/],
+    [undefined, /Open Koottu/],
+  ]) {
+    let pending;
+    handlers.push({
+      data: {json: () => ({data: {locale, body: 'Private buyer', task_id: 'untrusted'}})},
+      waitUntil(promise) { pending = promise; },
+    });
+    await pending;
+    assert.match(notification.body, match);
+    assert.doesNotMatch(JSON.stringify(notification), /Private buyer|untrusted/);
+    assert.deepEqual(Object.keys(notification.data), ['task_id']);
+  }
+});
+
 test('a task tap preserves other work and only reuses a suitable Koottu window', async () => {
   const origin = 'https://koottu.example';
   const handlers = {};

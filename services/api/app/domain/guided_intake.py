@@ -2,7 +2,6 @@
 
 import re
 from datetime import date, datetime
-from decimal import Decimal
 from typing import Literal
 
 from fastapi import HTTPException
@@ -11,6 +10,11 @@ from pydantic import Field, TypeAdapter, ValidationError
 from .. import schemas as s
 from ..adapters import llm
 from ..security import fail
+from .order_terms import (
+    ADVANCE, AMOUNT, COUNT, CURRENCY, CURRENCY_WORD, END, INTEGER, NEGATED, NO_ADVANCE,
+    NUMBER_END, RATE, TOTAL, UNCERTAIN, UNITS, UNIT_WORD, ZERO_ADVANCE, amount,
+    supported_number,
+)
 
 FOOD = {"due_time", "packaging", "dietary_notes"}
 BAGS = {"material", "dimensions", "finish"}
@@ -28,43 +32,16 @@ CORE = {
     "criteria",
 }
 NUMBERS = s.LOCAL_DIGITS
-INTEGER = r"(?:[0-9]{1,3}(?:,[0-9]{2})*,[0-9]{3}|[0-9]+)"
-AMOUNT = rf"{INTEGER}(?:\.[0-9]{{1,2}})?"
-NUMBER_END = r"(?![0-9]|[.,][0-9])"
-CURRENCY = r"(?:₹\s*|INR\s*|Rs\.?\s*)"
-CURRENCY_WORD = r"(?:rupees?|രൂപ|रुपये)"
-# A range, negative sign, partial decimal, date or time must not turn into a
-# count or a per-unit price just because the last digits precede a unit.
-INVALID_PREFIX = re.compile(r"(?:[-+–—−/]\s*|\d\s*(?::|\bto\b)\s*|[0-9.]|\d,)$", re.I)
-COUNT_CURRENCY = re.compile(r"(?:₹|\bINR|\bRs\.?)\s*$", re.I)
-RANGE_END = re.compile(rf"\s*(?:[-–—−]|\bto\b)\s*{CURRENCY}?[0-9]", re.I)
 EMAIL = r"[^\s@,;:()<>]+@[^\s@,;:()<>]+\.[^\s@,;:()<>]+"
 # Match formatted digits in any language, including unconfirmed or invalid numbers.
 REDACT_CONTACT = re.compile(
     rf"{EMAIL}|\+\d(?:[() \t\u00a0-]*\d){{7,}}|\d(?:[() \t\u00a0-]*\d){{9,}}"
 )
 CONTACT_LABEL = re.compile(
-    r"^(?:buyer(?:'s)?\s+)?(?:contact|e-?mail|phone|mobile|ഫോൺ|മൊബൈൽ|फ़ोन|मोबाइल)"
-    r"(?:\s+number)?(?:\s*[:=]\s*|\s+)", re.I
-)
-UNITS = {
-    "set": r"sets?|സെറ്റ്",
-    "pack": r"packs?|packets?|പാക്ക്|പാക്കുകൾ|പാക്കറ്റ്|पैक",
-    "portion": r"portions?|servings?|plates?|meals?|പോർഷൻ|പ്ലേറ്റ്|പൊതിച്ചോറ്|ഊണ്|प्लेट",
-    "piece": (
-        r"pieces?|pcs|(?:cloth\s+)?bags?|കഷണം|പീസ്|ബാഗ്|ബാഗുകൾ|എണ്ണം|"
-        r"(?:തുണി\s*)?സഞ്ചി(?:കൾ)?|पीस|बैग"
-    ),
-    "box": r"box(?:es)?|ബോക്സ്|बॉक्स",
-    "kg": r"kg|kilograms?|കിലോ|किलो",
-}
-UNIT_WORD = "|".join(UNITS.values())
-PER_ITEM_ML = r"(?:ഒന്നിന്|ഓരോന്നിനും|പ്രതി)"
-RATE = (
-    rf"(?P<after>{CURRENCY}?{AMOUNT}){NUMBER_END}\s*(?:{CURRENCY_WORD}\s*)?"
-    rf"(?:each\b|(?:per\s+|/\s*)(?:{UNIT_WORD}|unit)(?!\w)|{PER_ITEM_ML}|വീതം|प्रति)"
-    rf"|{PER_ITEM_ML}\s*[:=]?\s*(?P<before>{CURRENCY}?{AMOUNT}){NUMBER_END}"
-    rf"(?:\s*{CURRENCY_WORD})?"
+    r"^(?:buyer(?:'s)?\s+)?(?:contact|e-?mail|phone|mobile|ഫോൺ|മൊബൈൽ|फ़ोन|मोबाइल|"
+    r"மின்னஞ்சல்|தொலைபேசி|கைபேசி|மொபைல்|ಇಮೇಲ್|ದೂರವಾಣಿ|ಫೋನ್|ಮೊಬೈಲ್|"
+    r"ఈమెయిల్|ఫోన్|మొబైల్)"
+    r"(?:\s+(?:number|எண்|ಸಂಖ್ಯೆ|నంబర్|సంఖ్య))?(?:\s*[:=]\s*|\s+)", re.I
 )
 ISO_DATE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 LOCAL_DATE = (
@@ -74,45 +51,49 @@ LOCAL_DATE = (
     r"dec(?:ember)?)\s+[0-9]{4}"
 )
 TIME = r"[0-9]{1,2}:[0-9]{2}(?:\s*[ap]m)?"
-NEGATED = re.compile(r"\b(?:not|never|don't|maybe|or|either|around|about)\b|വേണ്ട|അല്ല|नहीं|या", re.I)
 RELATIVE = re.compile(
     r"\b(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|"
     r"sat(?:urday)?|sun(?:day)?|tomorrow|next week|innale|nale|velliyazhcha)\b"
-    r"|വെള്ളി|ശനി|ഞായർ|നാളെ|തിങ്കൾ|ചൊവ്വ|ബുധൻ|വ്യാഴം|शुक्रवार|कल",
+    r"|വെള്ളി|ശനി|ഞായർ|നാളെ|തിങ്കൾ|ചൊവ്വ|ബുധൻ|വ്യാഴം|शुक्रवार|कल"
+    r"|நாளை|அடுத்த வாரம்|திங்கள்|செவ்வாய்|புதன்|வியாழன்|வெள்ளி|சனி|ஞாயிறு"
+    r"|ನಾಳೆ|ಮುಂದಿನ ವಾರ|ಸೋಮವಾರ|ಮಂಗಳವಾರ|ಬುಧವಾರ|ಗುರುವಾರ|ಶುಕ್ರವಾರ|ಶನಿವಾರ|ಭಾನುವಾರ"
+    r"|రేపు|వచ్చే వారం|సోమవారం|మంగళవారం|బుధవారం|గురువారం|శుక్రవారం|శనివారం|ఆదివారం",
     re.I,
 )
-NO_ADVANCE = {
-    "no advance",
-    "zero advance",
-    "അഡ്വാൻസ് ഇല്ല",
-    "മുൻകൂർ ഇല്ല",
-    "advance illa",
-    "कोई अग्रिम नहीं",
-}
 TYPE_CHECK = {
     key: TypeAdapter(field.rebuild_annotation())
     for key, field in s.GuidedAnswers.model_fields.items()
 }
-UNCERTAIN_UNIT = re.compile(r"[/,;]|\b(?:or|maybe|unknown)\b|അല്ലെങ്കിൽ|അറിയില്ല|या", re.I)
+UNCERTAIN_UNIT = re.compile(rf"[/,;]|{UNCERTAIN}", re.I)
 LABELS = {
-    "buyer_name": r"buyer(?: name)?|വാങ്ങുന്നയാൾ|വാങ്ങുന്നയാളുടെ പേര്",
-    "product": r"product|dish|item|ഉൽപ്പന്നം|വിഭവം",
-    "payment_terms": r"payment terms|terms|പേയ്‌മെന്റ് നിബന്ധനകൾ",
-    "criteria": r"specs|specifications|acceptance|criteria|നിബന്ധനകൾ",
-    "material": r"material|മെറ്റീരിയൽ",
-    "dimensions": r"size|dimensions|അളവ്",
-    "finish": r"finish|printing|zip|ഫിനിഷ്",
-    "sample_required": r"sample|സാമ്പിൾ",
-    "packaging": r"packaging|packing|പാക്കിംഗ്",
-    "dietary_notes": r"dietary notes|allerg(?:y|ies)|അലർജി",
+    "buyer_name": (
+        r"buyer(?: name)?|വാങ്ങുന്നയാൾ|വാങ്ങുന്നയാളുടെ പേര്|வாடிக்கையாளர்(?: பெயர்)?|வாங்குபவர்|"
+        r"ಖರೀದಿದಾರ(?:ರ ಹೆಸರು)?|కొనుగోలుదారు(?: పేరు)?"
+    ),
+    "product": r"product|dish|item|ഉൽപ്പന്നം|വിഭവം|பொருள்|உணவு|ಉತ್ಪನ್ನ|ತಿನಿಸು|ఉత్పత్తి|వంటకం",
+    "payment_terms": (
+        r"payment terms|terms|പേയ്‌മെന്റ് നിബന്ധനകൾ|கட்டண விதிமுறைகள்|"
+        r"ಪಾವತಿ ನಿಯಮಗಳು|చెల్లింపు నిబంధనలు"
+    ),
+    "criteria": r"specs|specifications|acceptance|criteria|നിബന്ധനകൾ|நிபந்தனைகள்|ಷರತ್ತುಗಳು|షరతులు",
+    "material": r"material|മെറ്റീരിയൽ|மூலப்பொருள்|மூலப் பொருள்|ಸಾಮಗ್ರಿ|ముడి సరుకు",
+    "dimensions": r"size|dimensions|അളവ്|அளவு|ಅಳತೆ|పరిమాణం|కొలతలు",
+    "finish": r"finish|printing|zip|ഫിനിഷ്|அச்சு|அச்சிடுதல்|முடிப்பு|ಮುದ್ರಣ|ಮೆರುಗು|ముద్రణ|ఫినిషింగ్",
+    "sample_required": r"sample|സാമ്പിൾ|மாதிரி|ಮಾದರಿ|నమూనా",
+    "packaging": r"packaging|packing|പാക്കിംഗ്|பேக்கிங்|பொதி|ಪ್ಯಾಕಿಂಗ್|ಪ್ಯಾಕೇಜಿಂಗ್|ప్యాకింగ్|ప్యాకేజింగ్",
+    "dietary_notes": r"dietary notes|allerg(?:y|ies)|അലർജി|ஒவ்வாமை|ಅಲರ್ಜಿ|అలర్జీ",
 }
 PRODUCT_DETAILS = {
     "bags": re.compile(
-        r"\b(?:cotton|jute|canvas|polyester|zip(?:per)?|print(?:ed|ing)?|logo)\b|പരുത്തി|കോട്ടൺ|സിപ്പ്|ലോഗോ",
+        r"\b(?:cotton|jute|canvas|polyester|zip(?:per)?|print(?:ed|ing)?|logo)\b|പരുത്തി|കോട്ടൺ|സിപ്പ്|ലോഗോ|"
+        r"பருத்தி|சணல்|காட்டன்|ஜிப்|அச்சு|லோகோ|ಹತ್ತಿ|ಸೆಣಬು|ಕಾಟನ್|ಜಿಪ್|ಲೋಗೋ|ಮುದ್ರಣ|"
+        r"పత్తి|జనపనార|కాటన్|జిప్|లోగో|ముద్రణ",
         re.I,
     ),
     "food": re.compile(
-        r"\b(?:packag\w*|sealed|allerg\w*|dietary|gluten|peanuts?)\b|അലർജി|പാക്കിംഗ്", re.I
+        r"\b(?:packag\w*|sealed|allerg\w*|dietary|gluten|peanuts?)\b|അലർജി|പാക്കിംഗ്|"
+        r"ஒவ்வாமை|அலர்ஜி|பேக்கிங்|வேர்க்கடலை|ಅಲರ್ಜಿ|ಪ್ಯಾಕಿಂಗ್|ಕಡಲೆಕಾಯಿ|"
+        r"అలర్జీ|అలెర్జీ|ప్యాకింగ్|వేరుశెనగ", re.I
     ),
 }
 
@@ -206,21 +187,57 @@ def exact_date(text):
     return None
 
 
-def amount(text):
-    text = re.sub("^" + CURRENCY, "", text.strip(), flags=re.I)
-    text = re.sub(rf"\s*{CURRENCY_WORD}$", "", text, flags=re.I)
-    if re.fullmatch(AMOUNT, text):
-        return int(Decimal(text.replace(",", "")) * 100)
-    return None
-
-
-def supported_number(text, start, end, field):
-    prefix = text[:start]
-    if INVALID_PREFIX.search(prefix) or RANGE_END.match(text[end:]):
-        return False
-    if field == "quantity" and COUNT_CURRENCY.search(prefix):
-        return False
-    return re.match(NUMBER_END, text[end:]) is not None
+CHOICES = {
+    "price_basis": {
+        "unit": (
+            "unit", "per unit", "per pack", "each", "ഒന്നിന്", "ഓരോന്നിനും", "प्रति इकाई",
+            "ஒன்றுக்கு", "ஒன்றிற்கு", "தலா", "ஒரு அலகுக்கு", "ஓர் அலகுக்கு", "ஒவ்வொன்றும்",
+            "ಒಂದಕ್ಕೆ", "ಪ್ರತಿ", "ಪ್ರತಿ ಘಟಕಕ್ಕೆ", "ಪ್ರತಿಯೊಂದಕ್ಕೆ", "ತಲಾ",
+            "ఒక్కొక్కటి", "ఒక్కో", "ఒక్కో యూనిట్‌కు", "ఒక్కో యూనిట్కు", "ఒక్కోటి", "ఒక్కింటికి", "ఒక్కొక్కటికి",
+        ),
+        "total": (
+            "total", "order total", "മൊത്തം", "ആകെ", "कुल", "மொத்தம்", "ஆர்டர் மொத்தம்", "மொத்த விலை",
+            "ಒಟ್ಟು", "ಒಟ್ಟು ಬೆಲೆ", "ಒಟ್ಟು ಮೊತ್ತ", "ಆರ್ಡರ್‌ನ ಒಟ್ಟು ಮೊತ್ತ", "మొత్తం", "మొత్తం ధర", "మొత్తం ఆర్డర్‌కు",
+        ),
+    },
+    "price_status": {
+        "quoted": (
+            "quoted", "estimate", "നിർദ്ദേശിച്ചത്", "प्रस्तावित",
+            "கூறிய விலை", "மதிப்பீடு", "தெரிவித்த விலை", "சொன்ன விலை",
+            "ಹೇಳಿದ ಬೆಲೆ", "ಅಂದಾಜು", "ತಿಳಿಸಿದ ಬೆಲೆ", "చెప్పిన ధర", "అంచనా", "ప్రతిపాదించిన ధర",
+        ),
+        "agreed": (
+            "agreed", "accepted", "സമ്മതിച്ചത്", "तय",
+            "ஒப்புக்கொண்ட விலை", "பதிவின்படி ஒப்புக்கொண்ட விலை", "ஒப்புக்கொண்டது",
+            "ಒಪ್ಪಿದ ಬೆಲೆ", "ನೀವು ತಿಳಿಸಿದಂತೆ ಒಪ್ಪಿದ ಬೆಲೆ", "ಒಪ್ಪಿದ್ದಾರೆ",
+            "అంగీకరించిన ధర", "తెలిపిన ప్రకారం ఒప్పుకున్న ధర", "ఒప్పుకున్నారు",
+        ),
+    },
+    "delivery_method": {
+        "delivery": (
+            "delivery", "deliver", "ഡെലിവറി", "डिलीवरी",
+            "டெலிவரி", "விநியோகம்", "ವಿತರಣೆ", "ಡೆಲಿವರಿ", "ತಲುಪಿಸುವುದು", "డెలివరీ", "పంపిణీ", "చేరవేత",
+        ),
+        "pickup": (
+            "pickup", "pick up", "collection", "പിക്കപ്പ്", "पिकअप",
+            "நேரில் பெறுதல்", "பிக்கப்", "ಬಂದು ಪಡೆಯುವುದು", "ಪಿಕಪ್",
+            "స్వయంగా తీసుకోవడం", "పికప్", "వచ్చి తీసుకోవడం",
+        ),
+    },
+    "sample_required": {
+        True: (
+            "yes", "required", "sample required", "അതെ", "വേണം", "हाँ",
+            "ஆம்", "ஆமாம்", "வேண்டும்", "ಹೌದು", "ಬೇಕು", "అవును", "కావాలి",
+        ),
+        False: (
+            "no", "not required", "no sample required", "ഇല്ല", "വേണ്ട", "नहीं",
+            "இல்லை", "வேண்டாம்", "ಇಲ್ಲ", "ಬೇಡ", "లేదు", "కాదు", "వద్దు",
+        ),
+    },
+}
+DELIVERY = "|".join(
+    re.escape(word) for words in CHOICES["delivery_method"].values() for word in words
+)
 
 
 def validated(field, value):
@@ -256,26 +273,8 @@ def direct(field, text):
             v = f"{hour:02}:{minute}"
     elif field == "unit":
         v = None if UNCERTAIN_UNIT.search(v) else unit_value(v)
-    elif field in {"price_basis", "price_status", "delivery_method", "sample_required"}:
-        terms = {
-            "price_basis": {
-                "unit": ("unit", "per unit", "per pack", "each", "ഒന്നിന്", "ഓരോന്നിനും", "प्रति इकाई"),
-                "total": ("total", "order total", "മൊത്തം", "ആകെ", "कुल"),
-            },
-            "price_status": {
-                "quoted": ("quoted", "estimate", "നിർദ്ദേശിച്ചത്", "प्रस्तावित"),
-                "agreed": ("agreed", "accepted", "സമ്മതിച്ചത്", "तय"),
-            },
-            "delivery_method": {
-                "delivery": ("delivery", "deliver", "ഡെലിവറി", "डिलीवरी"),
-                "pickup": ("pickup", "pick up", "collection", "പിക്കപ്പ്", "पिकअप"),
-            },
-            "sample_required": {
-                True: ("yes", "required", "sample required", "അതെ", "വേണം", "हाँ"),
-                False: ("no", "not required", "no sample required", "ഇല്ല", "വേണ്ട", "नहीं"),
-            },
-        }
-        v = next((key for key, words in terms[field].items() if lower in words), None)
+    elif field in CHOICES:
+        v = next((key for key, words in CHOICES[field].items() if lower in words), None)
     return validated(field, v)
 
 
@@ -343,9 +342,11 @@ def interpret(turn):
         ambiguities["buyer_email"] = "ambiguous"
     elif contacts:
         add("buyer_email", *contacts[0])
-    if not NEGATED.search(text):
+    # "No advance" is an explicit zero, not a denial of an unrelated quantity or price.
+    uncertain = NEGATED.search(ZERO_ADVANCE.sub("", text))
+    if not uncertain:
         counts = single(
-            rf"(?<![0-9./,+₹-])({INTEGER})\s*({UNIT_WORD})(?!\w)",
+            COUNT,
             "quantity",
             lambda m: m[1],
             number=True,
@@ -360,8 +361,8 @@ def interpret(turn):
         )
         # "Total 60 meals" describes a count, not a total of 60 rupees.
         totals = single(
-            rf"(?:\btotal\b|മൊത്തം|ആകെ|कुल)\s*(?:price\s*)?[:=]?\s*"
-            rf"({CURRENCY}?{AMOUNT}){NUMBER_END}(?!\s*(?:{UNIT_WORD})(?!\w))",
+            rf"{TOTAL}\s*(?:price\s*)?[:=]?\s*"
+            rf"({CURRENCY}?{AMOUNT}){NUMBER_END}(?!\s*(?:{UNIT_WORD}){END})",
             "price_paise",
             lambda m: m[1],
             number=True,
@@ -373,7 +374,7 @@ def interpret(turn):
             facts.pop("price_paise", None)
             ambiguities["price_paise"] = "ambiguous"
         advances = single(
-            rf"(?:\badvance\b|അഡ്വാൻസ്|മുൻകൂർ|अग्रिम)\s*[:=]?\s*({CURRENCY}?{AMOUNT}){NUMBER_END}",
+            rf"{ADVANCE}\s*[:=]?\s*({CURRENCY}?{AMOUNT}){NUMBER_END}",
             "advance_paise",
             lambda m: m[1],
             number=True,
@@ -388,27 +389,25 @@ def interpret(turn):
         if "due_time" in fields:
             single(rf"(?<![0-9]){TIME}(?![0-9])", "due_time")
         if turn.question == "delivery_method" or re.search(
-            rf"(?:^|[;,\n])\s*(?:pickup|pick up|delivery|deliver|ഡെലിവറി|പിക്കപ്പ്)(?:\s*[:=]|\s+(?:on\s+)?(?:{ISO_DATE}|{LOCAL_DATE}|{TIME}))",
+            rf"(?:^|[;,\n])\s*(?:{DELIVERY})(?:\s*[:=]|\s+(?:on\s+)?(?:{ISO_DATE}|{LOCAL_DATE}|{TIME}))",
             text,
             re.I,
         ):
-            single(r"\b(?:pickup|pick up|delivery|deliver)\b|ഡെലിവറി|പിക്കപ്പ്", "delivery_method")
-    for zero in NO_ADVANCE:
-        if re.search(rf"(?<!\w){re.escape(zero)}(?!\w)", text, re.I):
-            if facts.get("advance_paise", {}).get("value", 0) != 0:
-                facts.pop("advance_paise")
-                ambiguities["advance_paise"] = "ambiguous"
-            else:
-                add("advance_paise", "0", zero)
-            break
+            single(rf"(?<!\w)(?:{DELIVERY}){END}", "delivery_method")
+    if zero := ZERO_ADVANCE.search(text):
+        if facts.get("advance_paise", {}).get("value", 0) != 0 or uncertain:
+            facts.pop("advance_paise", None)
+            ambiguities["advance_paise"] = "ambiguous"
+        else:
+            add("advance_paise", "0", zero[0])
 
     for field, label in LABELS.items():
         if field in fields:
             single(rf"(?:^|[;\n])\s*(?:{label})\s*[:=]\s*([^;\n]+)", field, lambda m: m[1])
 
     compound = bool(
-        re.search(r"[;\n]|₹\s*[0-9]|\b(?:advance|total|delivery)\s*[:=0-9]", text, re.I)
-        or re.search(rf"\d.*(?:{UNIT_WORD})(?!\w)", text, re.I)
+        re.search(rf"[;\n]|₹\s*[0-9]|(?:{ADVANCE}|{TOTAL}|{DELIVERY})\s*[:=0-9]", text, re.I)
+        or re.search(rf"\d.*(?:{UNIT_WORD}){END}", text, re.I)
         or any(key != turn.question for key in facts)
         or turn.question == "product"
         and (
@@ -460,7 +459,7 @@ def interpret(turn):
                     continue
                 # A model cannot resolve a relative date or assign a price meaning on its own.
                 if k in {"due", "due_time", "quantity", "price_paise", "advance_paise"}:
-                    if NEGATED.search(text) or not re.search(
+                    if uncertain or not re.search(
                         rf"(?<![0-9.,+\-]){re.escape(value)}{NUMBER_END}", evidence
                     ):
                         continue
@@ -472,17 +471,16 @@ def interpret(turn):
                         for n in re.finditer(re.escape(value), evidence)
                     ):
                         continue
-                    if k == "price_paise" and not re.search(CURRENCY, evidence, re.I):
+                    currency = re.search(rf"{CURRENCY}|{CURRENCY_WORD}", evidence, re.I)
+                    if k == "price_paise" and not currency:
                         continue
                     if k == "quantity" and (
-                        re.search(CURRENCY, evidence, re.I)
+                        currency
                         or turn.question != "quantity"
                         and not re.search(UNIT_WORD, evidence, re.I)
                     ):
                         continue
-                    if k == "advance_paise" and not re.search(
-                        r"advance|അഡ്വാൻസ്|अग्रिम", evidence, re.I
-                    ):
+                    if k == "advance_paise" and not re.search(ADVANCE, evidence, re.I):
                         continue
                 elif k in {"price_basis", "price_status", "sample_required", "delivery_method"}:
                     if direct(k, evidence) != direct(k, value):

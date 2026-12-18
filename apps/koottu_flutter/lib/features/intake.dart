@@ -9,6 +9,7 @@ import '../shared/ui.dart';
 import '../shared/forms.dart';
 import 'voice.dart';
 import 'guided_intake.dart';
+import 'guided_questions.dart';
 import 'intake_attachment.dart';
 import 'order_starter.dart';
 
@@ -313,6 +314,12 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
   Future<void> fields() async {
     final c = context;
     validateDraft();
+    final savedUnit = extracted['unit']?.toString() ?? '';
+    final unitText = orderUnit(
+      c,
+      savedUnit,
+      plural: extracted['quantity'] != 1,
+    );
     final f = await edit(c, 'reviewFields', [
       for (final field in {
         'buyer_name': 'buyerName',
@@ -334,12 +341,7 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
         max: 10000000,
         initial: extracted['quantity']?.toString() ?? '',
       ),
-      Input(
-        'unit',
-        'unit',
-        initial: extracted['unit']?.toString() ?? '',
-        maxLength: 600,
-      ),
+      Input('unit', 'unit', initial: unitText, maxLength: 600),
       for (final field in {
         'unit_price_paise': 'unitPrice',
         'advance_paise': 'offeredAdvance',
@@ -384,6 +386,10 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
       ),
     ]);
     if (f == null || !c.mounted) return;
+    // Preserve canonical codes (and custom units) when the translated field
+    // was left untouched. Explicit edits can include local unit names.
+    final entered = f['unit'] as String;
+    f['unit'] = entered == unitText ? savedUnit : normalizeUnit(entered);
     extracted = f;
     previewBase = null;
     await save();
@@ -519,7 +525,10 @@ class _ManualIntakeState extends ConsumerState<_ManualIntake> with ApiActions {
                   figure(
                     c,
                     tr(c, 'unitPrice'),
-                    money(extracted['unit_price_paise']),
+                    money(
+                      extracted['unit_price_paise'],
+                      Localizations.localeOf(c).languageCode,
+                    ),
                   ),
                   Text(tr(c, 'reviewHint')),
                 ]),

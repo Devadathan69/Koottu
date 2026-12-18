@@ -371,7 +371,9 @@ void main() {
     },
   );
 
-  for (final language in ['ml', 'hi']) {
+  for (final language in Words.languageNames.keys.where(
+    (code) => code != 'en',
+  )) {
     testWidgets('$language opt-in card hides display name at expiry', (
       tester,
     ) async {

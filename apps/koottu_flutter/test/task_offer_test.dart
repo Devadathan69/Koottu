@@ -313,7 +313,7 @@ void main() {
     expect(api.offers.single['due'], '2099-08-17');
   });
 
-  for (final lang in ['hi', 'ml']) {
+  for (final lang in Words.languageNames.keys.where((code) => code != 'en')) {
     testWidgets('320px with large type in $lang', (t) async {
       final api = _Leader();
       final words = await _open(

@@ -125,9 +125,20 @@ Future<void> _showScreen(
 
 void main() {
   test(
-    'money, dates and integer inputs agree with API bounds in all three scripts',
+    'money, dates and integer inputs agree with API bounds in all supported scripts',
     () {
-      expect(parsePaise('₹1,23,456.09'), 12345609);
+      for (final zero in [0x30, 0x0966, 0x0be6, 0x0c66, 0x0ce6, 0x0d66]) {
+        String local(String text) => text.replaceAllMapped(
+          RegExp('[0-9]'),
+          (m) => String.fromCharCode(zero + int.parse(m[0]!)),
+        );
+        expect(parsePaise(local('₹1,23,456.09')), 12345609);
+        expect(parseWhole(local('9876543210')), 9876543210);
+        expect(validCalendarDay(local('2028-02-29')), isTrue);
+        expect(validCalendarDay(local('2027-02-29')), isFalse);
+        expect(validWastePercent(local('100.01')), isFalse);
+        expect(validConsumption(local('15.125')), isTrue);
+      }
       expect(parsePaise('₹൧,൨൩,൪൫൬.൦൯'), 12345609);
       expect(parsePaise('1,234,567.89'), 123456789);
       expect(parsePaise('123,45,678'), isNull);

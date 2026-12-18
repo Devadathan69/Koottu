@@ -25,6 +25,9 @@ class KoottuColors {
 const _fallbackFonts = [
   'Noto Sans Malayalam',
   'Noto Sans Devanagari',
+  'Noto Sans Tamil',
+  'Noto Sans Kannada',
+  'Noto Sans Telugu',
   'Nirmala UI',
   'Roboto',
 ];

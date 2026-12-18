@@ -78,6 +78,7 @@ class _SignInSession extends Session {
     }
     expect(path, '/me/consent');
     expect(body?['agree'], isTrue);
+    expect(body?['locale'], language);
     me!['needs_consent'] = false;
     return {};
   }
@@ -330,7 +331,7 @@ void main() {
     ));
   });
 
-  for (final lang in ['ml', 'hi']) {
+  for (final lang in Words.languageNames.keys.where((code) => code != 'en')) {
     testWidgets('Narrow $lang mobile entry, errors and alternate method', (
       t,
     ) async {

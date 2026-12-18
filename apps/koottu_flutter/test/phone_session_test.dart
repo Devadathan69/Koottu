@@ -57,6 +57,35 @@ Matcher _issue(String code) =>
     throwsA(isA<ApiIssue>().having((e) => e.code, 'code', code));
 
 void main() {
+  test(
+    'Native mobile and OTP digits reach the provider as ASCII, including leading zeros',
+    () async {
+      for (final zero in [0x0be6, 0x0ce6, 0x0c66]) {
+        String local(String text) => text.replaceAllMapped(
+          RegExp('[0-9]'),
+          (m) => String.fromCharCode(zero + int.parse(m[0]!)),
+        );
+        final session = _Session();
+        session.answers.add({'user': linked, 'access_token': _jwt('leader')});
+        await session.verifyCode(local(number), local('012345'));
+        expect(session.calls.single.$3, {
+          'phone': number,
+          'token': '012345',
+          'type': 'sms',
+        });
+        final email = _Session();
+        email.answers.add({'access_token': _jwt('leader')});
+        await email.verifyCode('demo@example.org', local('00123456'));
+        expect(email.calls.single.$3['token'], '00123456');
+        await expectLater(
+          session.verifyCode(number, local('01234x')),
+          _issue('invalid_sms_code'),
+        );
+        expect(session.calls, hasLength(1));
+      }
+    },
+  );
+
   test('Disabled and demo modes never attempt SMS requests', () async {
     for (final s in [
       _Session()..phoneEnabled = false,

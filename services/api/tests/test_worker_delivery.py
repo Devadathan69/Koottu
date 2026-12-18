@@ -1,5 +1,7 @@
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -7,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from services.api.app import db as d, privacy
 from services.api.app.settings import Settings
-from services.worker.worker import claim, deliver, maintenance_cycle, sweep
+from services.worker.worker import INBOX_TEXT, claim, deliver, maintenance_cycle, sweep
 
 
 @pytest.fixture
@@ -60,6 +62,31 @@ def task(db, group, who, now):
         next_at=now,
     )
     return ident, job
+
+
+@pytest.mark.parametrize("locale", ["en", "ml", "hi", "ta", "kn", "te", "unknown"])
+def test_notification_uses_recipient_language_and_no_private_text(household, monkeypatch, locale):
+    engine, cfg, group, who = household
+    messages = []
+    messaging = SimpleNamespace(
+        send=messages.append, Message=dict, AndroidConfig=dict, AndroidNotification=dict,
+    )
+    monkeypatch.setitem(sys.modules, "firebase_admin", SimpleNamespace(
+        _apps={"test": True}, credentials=None, messaging=messaging,
+    ))
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "fake")
+    with Session(engine) as db, db.begin():
+        d.insert(db, d.devices, group_id=group, user_id=who, token="test-phone")
+        tid, _ = task(db, group, who, d.now())
+        # Language may change between queuing a reminder and delivery.
+        d.update(db, d.profiles, who, locale=locale)
+    assert deliver(engine, cfg, claim(engine, cfg)) == "done"
+    language = "en" if locale == "unknown" else locale
+    assert messages == [{
+        "token": "test-phone",
+        "data": {"task_id": tid, "locale": language},
+        "android": {"notification": {"title": "Koottu", "body": INBOX_TEXT[language], "tag": tid}},
+    }]
 
 
 def test_quiet_hours_cap_and_restart(household, monkeypatch):

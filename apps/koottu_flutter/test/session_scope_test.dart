@@ -44,6 +44,7 @@ class _Session extends Session {
       _profile(group ?? 'first');
   final authAttempts = <String>[];
   final invites = <(Json, String)>[];
+  final locales = <String>[];
   bool slow = false;
   bool adopted = false;
 
@@ -84,6 +85,11 @@ class _Session extends Session {
     String? mime,
     bool renewSession = true,
   }) async {
+    if (path == '/me/preferences') {
+      expect(method, 'POST');
+      locales.add(body!['locale']);
+      return body;
+    }
     if (path == '/invites/respond') {
       invites.add((body!, key!));
       if (!slow) return {'group_id': 'second'};
@@ -96,6 +102,44 @@ Matcher _issue(String code) =>
     throwsA(isA<ApiIssue>().having((e) => e.code, 'code', code));
 
 void main() {
+  test(
+    'A language chosen before sign-in survives the default profile and a group switch',
+    () async {
+      final session = _Session()..token = null;
+      session.respond = (group) => {
+        ..._profile(group!),
+        'profile': {'id': 'worker', 'locale': 'en'},
+      };
+      await session.setLanguage('ta');
+      expect(session.syncStore.stored['language'], 'ta');
+      expect(session.locales, isEmpty);
+      session.token = 'signed-in';
+      await session.identity();
+      expect(session.language, 'ta');
+      await session.setLanguage('kn');
+      await session.selectGroup('second');
+      expect(session.language, 'kn');
+      await session.setLanguage('te');
+      expect(session.locales, ['kn', 'te']);
+      expect(session.syncStore.stored['language'], 'te');
+      await expectLater(session.setLanguage('zz'), throwsArgumentError);
+      expect(session.language, 'te');
+      expect(session.locales, ['kn', 'te']);
+    },
+  );
+
+  test('Use the profile language when no local preference exists', () async {
+    final session = _Session();
+    for (final code in ['ta', 'kn', 'te', 'unsupported']) {
+      session.respond = (group) => {
+        ..._profile(group!),
+        'profile': {'id': 'worker', 'locale': code},
+      };
+      await session.identity();
+      expect(session.language, code == 'unsupported' ? 'en' : code);
+    }
+  });
+
   test(
     'Simple mode saves a device preference without changing the account',
     () async {

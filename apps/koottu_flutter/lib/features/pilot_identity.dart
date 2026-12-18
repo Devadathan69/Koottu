@@ -91,6 +91,7 @@ class _PilotState extends ConsumerState<PilotIdentity> with ApiActions {
                     body: {
                       'name': name.text.trim(),
                       'version': 'pilot-1',
+                      'locale': s.language,
                       'agree': true,
                     },
                   );

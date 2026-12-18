@@ -111,7 +111,7 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
         reply.text.trim(),
       ].where((s) => s.isNotEmpty).join('\n'),
       'media': media,
-      'extracted': draft.forManual(),
+      'extracted': draft.forManual(translate: text),
       'guided': draft.toJson(),
     };
     await api.saveDraft('order', data);
@@ -216,7 +216,9 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
               Business.bags => bagDetails.hasMatch(raw),
               Business.other => false,
             };
-    final direct = shortcut ?? q.direct(raw, mayBeCompound: mayBeCompound);
+    final direct =
+        shortcut ??
+        q.direct(raw, mayBeCompound: mayBeCompound, translate: text);
     var facts = <Json>[];
     var ambiguities = <String, dynamic>{};
     var fallback = false;
@@ -617,33 +619,8 @@ class _GuidedIntakeState extends ConsumerState<GuidedIntake> with ApiActions {
     }
   }
 
-  String display(AnswerField field, Object? value) {
-    if (value == null) return text('intakeNotSpecified');
-    final q = questionByField[field]!;
-    final label = q.quickReplies(draft.business ?? Business.other)[value];
-    if (kindUsesLabel(q, value) && label != null) return text(label);
-    if (q.kind == AnswerKind.money && value is int) {
-      return exactMoney(BigInt.from(value));
-    }
-    if (q.kind == AnswerKind.date && value is String) {
-      final date = DateTime.tryParse(value);
-      if (date != null) {
-        return MaterialLocalizations.of(context).formatFullDate(date);
-      }
-    }
-    if (q.kind == AnswerKind.time &&
-        value is String &&
-        exactTime(value) == value) {
-      final parts = value.split(':').map(int.parse).toList();
-      return MaterialLocalizations.of(
-        context,
-      ).formatTimeOfDay(TimeOfDay(hour: parts[0], minute: parts[1]));
-    }
-    return value.toString();
-  }
-
-  bool kindUsesLabel(IntakeQuestion q, Object value) =>
-      q.kind == AnswerKind.choice || q.kind == AnswerKind.unit || value == 0;
+  String display(AnswerField field, Object? value) =>
+      intakeValue(context, questionByField[field]!, value);
 
   Iterable<IntakeQuestion> get reviewQuestions => draft.applicable;
 

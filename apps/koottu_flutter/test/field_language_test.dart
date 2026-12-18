@@ -46,6 +46,9 @@ void main() {
     ('ml', '1 പാക്ക്', '60 പാക്കുകൾ'),
     ('hi', '1 पैक', '60 पैक'),
     ('en', '1 pack', '60 packs'),
+    ('ta', '1 பொட்டலம்', '60 பொட்டலங்கள்'),
+    ('kn', '1 ಪ್ಯಾಕ್', '60 ಪ್ಯಾಕ್‌ಗಳು'),
+    ('te', '1 ప్యాకెట్', '60 ప్యాకెట్లు'),
   ]) {
     testWidgets(
       'Earnings and payment review fit narrow screens at 200% in $code',

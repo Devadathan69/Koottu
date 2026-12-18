@@ -211,7 +211,7 @@ void main() {
     expect(money(1000050), '₹10,000.50');
   });
 
-  for (final code in ['en', 'ml', 'hi']) {
+  for (final code in Words.languageNames.keys) {
     testWidgets('Four role choices fit a narrow phone at large text in $code', (
       tester,
     ) async {

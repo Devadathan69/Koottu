@@ -92,6 +92,18 @@ class _Loopback extends HttpOverrides {}
 
 void main() {
   test(
+    'Voice notes retain their recording language across a language switch',
+    () async {
+      final session = _Session()..language = 'kn';
+      await session.enqueueVoice('audio:order', 'draft', recordedIn: 'ta');
+      await session.enqueueVoice('audio:progress', 'legacy');
+      session.language = 'te';
+      expect((await session.queued('draft'))?['language'], 'ta');
+      expect((await session.queued('legacy'))?['language'], 'kn');
+    },
+  );
+
+  test(
     'a second offline attempt refreshes a queue opened during its lease',
     () async {
       final session = _Session();

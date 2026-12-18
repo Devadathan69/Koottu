@@ -157,7 +157,7 @@ Future<void> _tap(WidgetTester t, Finder finder) async {
 }
 
 void main() {
-  for (final language in ['en', 'ml', 'hi']) {
+  for (final language in Words.languageNames.keys) {
     testWidgets(
       '$language review retains the offered raw operation at 320px and 180% text',
       (t) async {

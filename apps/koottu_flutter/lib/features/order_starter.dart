@@ -353,7 +353,7 @@ class _OrderStarterState extends ConsumerState<OrderStarter> with ApiActions {
               figure(
                 context,
                 t(q.label),
-                formatValue(q, draft.answers[q.field.key]),
+                intakeValue(context, q, draft.answers[q.field.key]),
               ),
             if (draft.total case final total?)
               figure(context, t('intakeOrderTotal'), exactMoney(total)),
@@ -367,14 +367,6 @@ class _OrderStarterState extends ConsumerState<OrderStarter> with ApiActions {
       ),
     ]),
   );
-
-  String formatValue(IntakeQuestion q, Object value) {
-    if (q.kind == AnswerKind.money && value is int) {
-      return exactMoney(BigInt.from(value));
-    }
-    final label = q.quickReplies(selected!)[value];
-    return label == null ? value.toString() : t(label);
-  }
 
   Widget voicePage() => PageFrame(
     'voiceOrder',

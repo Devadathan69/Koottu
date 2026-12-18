@@ -1,4 +1,7 @@
 .work/
+# Local demo footage, voice-over, captions and editing files
+/demo/
+
 *.log
 .venv/
 **/__pycache__/

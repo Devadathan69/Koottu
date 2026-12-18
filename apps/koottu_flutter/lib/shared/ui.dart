@@ -486,6 +486,56 @@ Widget linkCard(
   ),
 );
 
+class LanguageMenu extends ConsumerWidget {
+  final bool compact;
+  const LanguageMenu({this.compact = false, super.key});
+  @override
+  Widget build(BuildContext c, WidgetRef ref) => PopupMenuButton<String>(
+    tooltip: tr(c, 'language'),
+    onSelected: (v) async {
+      try {
+        await ref.read(sessionProvider).setLanguage(v);
+      } catch (e) {
+        if (c.mounted) {
+          ScaffoldMessenger.of(
+            c,
+          ).showSnackBar(SnackBar(content: Text(humanError(c, e))));
+        }
+      }
+    },
+    itemBuilder: (_) => [
+      for (final e in Words.languageNames.entries)
+        CheckedPopupMenuItem(
+          value: e.key,
+          checked: Localizations.localeOf(c).languageCode == e.key,
+          child: Text(e.value, locale: Locale(e.key)),
+        ),
+    ],
+    icon: compact ? const Icon(Icons.language) : null,
+    child: compact
+        ? null
+        : Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.language, size: 20),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    Words.languageNames[Localizations.localeOf(
+                          c,
+                        ).languageCode] ??
+                        Words.languageNames['en']!,
+                  ),
+                ),
+                const Icon(Icons.expand_more, size: 18),
+              ],
+            ),
+          ),
+  );
+}
+
 class PageFrame extends ConsumerWidget {
   final String title;
   final Widget child;
@@ -581,6 +631,15 @@ class PageFrame extends ConsumerWidget {
           ],
         ),
         actions: [
+          // A direct invitation or buyer link can bypass the welcome screen.
+          if (const {
+            'joinGroup',
+            'privacyTitle',
+            'buyerPortal',
+            'groupCapabilities',
+            'cafe',
+          }.contains(title))
+            const LanguageMenu(compact: true),
           if (['leader', 'member', 'operator'].contains(session.role))
             IconButton(
               tooltip: tr(c, 'inbox'),
@@ -630,8 +689,10 @@ class PageFrame extends ConsumerWidget {
                                 vertical: 10,
                               ),
                               child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: MediaQuery.sizeOf(c).width < 400
+                                      ? 2
+                                      : 8,
                                   vertical: 6,
                                 ),
                                 decoration: BoxDecoration(

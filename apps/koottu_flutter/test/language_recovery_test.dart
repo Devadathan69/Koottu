@@ -16,7 +16,13 @@ void main() {
     ]) {
       expect(
         style!.fontFamilyFallback,
-        containsAll(['Noto Sans Malayalam', 'Noto Sans Devanagari']),
+        containsAll([
+          'Noto Sans Malayalam',
+          'Noto Sans Devanagari',
+          'Noto Sans Tamil',
+          'Noto Sans Kannada',
+          'Noto Sans Telugu',
+        ]),
       );
     }
   });

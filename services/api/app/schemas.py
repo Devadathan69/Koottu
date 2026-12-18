@@ -24,7 +24,10 @@ Contact = Annotated[
         max_length=254,
     ),
 ]
-LOCAL_DIGITS = str.maketrans("൦൧൨൩൪൫൬൭൮൯०१२३४५६७८९", "01234567890123456789")
+LOCAL_DIGITS = str.maketrans({
+    ch: str(unicodedata.decimal(ch))
+    for ch in "൦൧൨൩൪൫൬൭൮൯०१२३४५६७८९௦௧௨௩௪௫௬௭௮௯೦೧೨೩೪೫೬೭೮೯౦౧౨౩౪౫౬౭౮౯"
+})
 
 
 def normalize_buyer_contact(value):
@@ -53,7 +56,7 @@ BuyerContact = Annotated[Contact, BeforeValidator(normalize_buyer_contact)]
 Qty = Annotated[int, Field(strict=True, gt=0, le=10000000)]
 Money = Annotated[int, Field(strict=True, ge=0, le=10**12)]
 PosMoney = Annotated[int, Field(strict=True, gt=0, le=10**12)]
-Locale = Literal["en", "ml", "hi"]
+Locale = Literal["en", "ml", "hi", "ta", "kn", "te"]
 Op = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 BusinessType = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 IntakeBusiness = Literal["food", "bags", "other"]
@@ -536,6 +539,8 @@ class ProfileConsent(Body):
     name: Text
     version: Literal["pilot-1"]
     agree: Confirmation
+    # Omit an absent language from older clients' command fingerprints.
+    locale: Locale | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Removal(Body):

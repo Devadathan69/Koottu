@@ -168,7 +168,7 @@ Give your teammate the **staging** URL, signed APK, release ID, fingerprint, tes
 
 ### Direct credentialed voice check
 
-On a trusted staging test machine with Python and `httpx`, record your own freely worded WAV with a known quantity and unit price. Use a real leader session. The following command makes billable provider calls and leaves an unconfirmed order draft for human review. The script prompts for the access token privately. Choose an unused output filename and keep the audio private. Repeat for ml, hi and en.
+On a trusted staging test machine with Python and `httpx`, record your own freely worded WAV with a known quantity and unit price. Use a real leader session. The following command makes billable provider calls and leaves an unconfirmed order draft for human review. The script prompts for the access token privately. Choose an unused output filename and keep the audio private. Check each language with its own recording and readback text. The accepted codes are `ml`, `hi`, `en`, `ta` (Tamil), `kn` (Kannada) and `te` (Telugu).
 
 ```sh
 python scripts/check_live_voice.py "https://$KOOTTU_HOST" private-test.wav --language ml --title "Staging speech check" --expected-quantity 17 --expected-price-paise 1900 --spoken-text "നിങ്ങളുടെ ഓർഡർ പരിശോധിക്കുക" --audio-output private-readback.wav

@@ -315,7 +315,7 @@ void main() {
     expect(api.writes, isEmpty);
   });
 
-  for (final locale in ['ml', 'hi']) {
+  for (final locale in Words.languageNames.keys.where((code) => code != 'en')) {
     testWidgets(
       'narrow large text stays usable for $locale review and completion',
       (t) async {

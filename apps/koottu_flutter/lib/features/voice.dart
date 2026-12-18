@@ -141,6 +141,7 @@ class _VoiceCaptureState extends ConsumerState<VoiceCapture> {
   int seconds = 0;
   String? err;
   String recordingId = uuid.v4();
+  String? recordingLanguage;
   bool get active => mounted && generation == session.generation;
   bool get browserReply => kIsWeb && widget.inline != null;
   String get audioDraft => 'audio:${widget.draftKey}';
@@ -161,6 +162,7 @@ class _VoiceCaptureState extends ConsumerState<VoiceCapture> {
             setState(() {
               audio = base64Decode(v['bytes']);
               recordingId = v['key'] ?? recordingId;
+              recordingLanguage = v['language'] as String?;
             });
           }
         })
@@ -180,6 +182,7 @@ class _VoiceCaptureState extends ConsumerState<VoiceCapture> {
   Future<void> start() async {
     if (!active || preparing || busy || recording) return;
     final current = ++attempt;
+    final language = session.language;
     bool starting() => active && attempt == current;
     setState(() {
       preparing = true;
@@ -211,6 +214,7 @@ class _VoiceCaptureState extends ConsumerState<VoiceCapture> {
       }
       setState(() {
         recording = true;
+        recordingLanguage = language;
         seconds = 0;
         err = null;
       });
@@ -263,6 +267,7 @@ class _VoiceCaptureState extends ConsumerState<VoiceCapture> {
       await session.saveDraft(audioDraft, {
         'bytes': base64Encode(audio!),
         'key': recordingId,
+        'language': recordingLanguage,
       });
       if (stopping() && widget.inline != null) {
         setState(() => preparing = false);
@@ -304,6 +309,7 @@ class _VoiceCaptureState extends ConsumerState<VoiceCapture> {
     attempt++;
     setState(() {
       audio = null;
+      recordingLanguage = null;
       busy = false;
       preparing = false;
       err = null;
@@ -331,11 +337,16 @@ class _VoiceCaptureState extends ConsumerState<VoiceCapture> {
         await session.saveDraft(audioDraft, {
           'bytes': base64Encode(audio!),
           'key': recordingId,
+          'language': recordingLanguage,
         });
       }
       if (!applying()) return;
       if (saved['transcript'] == null) {
-        await session.enqueueVoice(audioDraft, recordingId);
+        await session.enqueueVoice(
+          audioDraft,
+          recordingId,
+          recordedIn: recordingLanguage,
+        );
         if (!applying()) return;
         // A manual tap on "Review or retry" must retry a failed recording,
         // just like the per-question microphone.

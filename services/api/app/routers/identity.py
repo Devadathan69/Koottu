@@ -365,7 +365,8 @@ def consent_profile(c, b):
         "consent_version": b.version,
         "consented_at": d.now().isoformat(),
     }
-    d.update(c.db, d.profiles, c.user, name=b.name, preferences=prefs)
+    language = {"locale": b.locale} if b.locale is not None else {}
+    d.update(c.db, d.profiles, c.user, name=b.name, preferences=prefs, **language)
     return {"status": "recorded"}
 
 

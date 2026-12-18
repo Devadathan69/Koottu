@@ -17,40 +17,63 @@ enum ProductKind {
   parcel,
 }
 
-final _separators = RegExp(r'[^a-z\u0900-\u097f\u0d00-\u0d7f]+');
+// Keep Devanagari, Tamil, Telugu, Kannada and Malayalam product names intact.
+final _separators = RegExp(r'[^a-z\u0900-\u097f\u0b80-\u0d7f]+');
 final _joiners = RegExp(r'[\u200b-\u200d\ufeff]');
 final _bag = RegExp(
-  r'\b(bags?|handbags?|backpacks?|totes?|totebags?|pouches|pouch|satchels?|lunchbags?|carrybags?|shoppingbags?|schoolbags?|sacks?)\b|ബാഗ|സഞ്ചി|പൗച്ച്|बैग|थैल|झोला|बस्ता|पाउच',
+  r'\b(bags?|handbags?|backpacks?|totes?|totebags?|pouches|pouch|satchels?|lunchbags?|carrybags?|shoppingbags?|schoolbags?|sacks?)\b|ബാഗ|സഞ്ചി|പൗച്ച്|बैग|थैल|झोला|बस्ता|पाउच'
+  r'|பை(?:கள|யை|யில்| |$)|பேக்(?: |$)|சாக்கு|பவுச்'
+  r'|ಬ್ಯಾಗ್|ಚೀಲ|ಪೌಚ್|బ్యాగ్|బ్యాగు|సంచి|సంచు|పౌచ్',
 );
 final _mandhi = RegExp(
-  r'\b((kuzh?[iy]?|kuli|kudhi|chicken|alfaham)?man[dt]h?([iy]|ee))\b|മന്തി|മൻതി|മൻഥി|മന്ദി|മണ്ടി|മാന്ദി|മാൻദി|മാൻഡി|मंदी|मन्दी|मंडी|मांडी|मंधी|मंडि|मन्दि',
+  r'\b((kuzh?[iy]?|kuli|kudhi|chicken|alfaham)?man[dt]h?([iy]|ee))\b|മന്തി|മൻതി|മൻഥി|മന്ദി|മണ്ടി|മാന്ദി|മാൻദി|മാൻഡി|मंदी|मन्दी|मंडी|मांडी|मंधी|मंडि|मन्दि'
+  r'|மந்தி|மண்டி|மாந்தி|ಮಂಡಿ|ಮಾಂಡಿ|ಚಿಕನ್ ಮಂದಿ|మండి|మాండి|చికెన్ మంది',
 );
 final _veg = RegExp(
-  r'\b(veg|vegetarian|vegan|paneer|vegetable|mushroom)\b|വെജ്|വെജിറ്റ|പനീർ|वेज|शाकाहारी|पनीर',
+  r'\b(veg|vegetarian|vegan|paneer|vegetable|mushroom)\b|വെജ്|വെജിറ്റ|പനീർ|वेज|शाकाहारी|पनीर'
+  r'|வெஜ்|சைவ|பனீர்|காய்கறி|ವೆಜ್|ಸಸ್ಯಾಹಾರ|ಪನೀರ್|ವೆಜಿಟೇಬಲ್|వెజ్|శాకాహార|పనీర్|కూరగాయ',
 );
+final _nonVeg = RegExp(r'non ?veg|அசைவ|நான் ?வெஜ்|ನಾನ್ ?ವೆಜ್|నాన్ ?వెజ్');
 final _rice = RegExp(
-  r'\b(bir(i?y|i)an[iy]|pulao|pulav|pilaf|kabsa|majboos|rice|neychoru|neychore)\b|ബിരിയ|ബിര്യ|നെയ്ച്ചോ|റൈസ്|बिरयानी|बिरियानी|पुलाव|चावल',
+  r'\b(bir(i?y|i)an[iy]|pulao|pulav|pilaf|kabsa|majboos|rice|neychoru|neychore)\b|ബിരിയ|ബിര്യ|നെയ്ച്ചോ|റൈസ്|बिरयानी|बिरियानी|पुलाव|चावल'
+  r'|பிரியாணி|பிரியானி|புலாவ்|சாதம்|ரைஸ்|ಅನ್ನ|ಬಿರಿಯಾನಿ|ಬಿರ್ಯಾನಿ|ಪಲಾವ್|ರೈಸ್'
+  r'|బిర్యానీ|బిర్యాని|బిరియానీ|బిరియాని|పులావ్|అన్నం|రైస్',
 );
 final _cake = RegExp(
-  r'\b(cakes?|cupcakes?|pastry|pastries|brownies?|cheesecakes?|muffins?|black forest|red velvet)\b|കേക്ക്|കെയ്ക്ക|केक|पेस्ट्री',
+  r'\b(cakes?|cupcakes?|pastry|pastries|brownies?|cheesecakes?|muffins?|black forest|red velvet)\b|കേക്ക്|കെയ്ക്ക|केक|पेस्ट्री'
+  r'|கேக்|பேஸ்ட்ரி|ಕೇಕ್|ಪೇಸ್ಟ್ರಿ|కేక్|కేకు|పేస్ట్రీ',
 );
 final _pickle = RegExp(
-  r'\b(pickles?|achch?aa?ru?|achaa?ru?|uppilittathu|preserves?|jams?)\b|അച്ചാ|അച്ഛാ|ഉപ്പിലിട്ട|अचार|आचार|मुरब्बा',
+  r'\b(pickles?|achch?aa?ru?|achaa?ru?|uppilittathu|preserves?|jams?)\b|അച്ചാ|അച്ഛാ|ഉപ്പിലിട്ട|अचार|आचार|मुरब्बा'
+  r'|ஊறுகா|உப்பிலிட்ட|ಉಪ್ಪಿನಕಾಯ|పచ్చడి|ఊరగాయ|ఆవకాయ',
 );
 final _clothing = RegExp(
-  r'\b(shirts?|tshirts?|uniforms?|kurt[ai]s?|blouses?|gowns?|dress(es)?|frocks?|garments?|skirts?|jackets?|apparel|clothing|aprons?|trousers|pants|churidar|salwar|tailor(ing)?|stitching|sewing|boutique)\b|ഷർട്ട്|ഷര്ട്ട്|വസ്ത്ര|യൂണിഫോ|കുർത|കുർട്ട|ബ്ലൗസ്|തയ്യൽ|തുന്നൽ|ശർട്ട്|कमीज़|कमीज|शर्ट|कुर्त|वर्दी|यूनिफॉर्म|ब्लाउज|पोशाक|सिलाई',
+  r'\b(shirts?|tshirts?|uniforms?|kurt[ai]s?|blouses?|gowns?|dress(es)?|frocks?|garments?|skirts?|jackets?|apparel|clothing|aprons?|trousers|pants|churidar|salwar|tailor(ing)?|stitching|sewing|boutique)\b|ഷർട്ട്|ഷര്ട്ട്|വസ്ത്ര|യൂണിഫോ|കുർത|കുർട്ട|ബ്ലൗസ്|തയ്യൽ|തുന്നൽ|ശർട്ട്|कमीज़|कमीज|शर्ट|कुर्त|वर्दी|यूनिफॉर्म|ब्लाउज|पोशाक|सिलाई'
+  r'|சட்டை|சீருடை|தையல்|தையற்|ஆடை|ரவிக்கை|சுடிதார்|ஏப்ரன்'
+  r'|ಶರ್ಟ್|ಅಂಗಿ|ಸಮವಸ್ತ್ರ|ಹೊಲಿಗೆ|ಟೈಲರಿಂಗ್|ಉಡುಪು|ಬ್ಲೌಸ್|ಕುರ್ತಾ|ಏಪ್ರನ್'
+  r'|చొక్కా|షర్ట్|యూనిఫాం|యూనిఫార్మ్|దుస్తు|కుట్టు|టైలరింగ్|జాకెట్|బ్లౌజ్|కుర్తా|ఏప్రన్',
 );
 final _textile = RegExp(
-  r'\b(textiles?|fabric|cloths?|sarees?|saris?|kasavu|mundu|towels?|shawls?|scarves|scarf|linens?|bedsheets?|quilts?|curtains?|napkins?|handloom|blankets?|dupatta|cushions?|pillowcases?)\b|തുണി|കൈത്തറി|തോർത്ത്|മുണ്ട്|സാരി|കസവ്|ഷാൾ|വിരി|साड़ी|साडी|सारी|कपड़|कपड|कपड़|तौलिय|चादर|शॉल|बुनाई',
+  r'\b(textiles?|fabric|cloths?|sarees?|saris?|kasavu|mundu|towels?|shawls?|scarves|scarf|linens?|bedsheets?|quilts?|curtains?|napkins?|handloom|blankets?|dupatta|cushions?|pillowcases?)\b|തുണി|കൈത്തറി|തോർത്ത്|മുണ്ട്|സാരി|കസവ്|ഷാൾ|വിരി|साड़ी|साडी|सारी|कपड़|कपड|कपड़|तौलिय|चादर|शॉल|बुनाई'
+  r'|புடவை|சேலை|துணி|வேட்டி|கைத்தறி|போர்வை|துவாலை'
+  r'|ಸೀರೆ|ಬಟ್ಟೆ|ಕೈಮಗ್ಗ|ಹೊದಿಕೆ|ಟವೆಲ್|ಚಾದರ|చీర|బట్ట|చేనేత|తువ్వాలు|దుప్పటి',
 );
 final _snack = RegExp(
-  r'\b(snacks?|samosas?|chips|crisps|murukku|mixture|biscuits?|cutlets?|vada[i]?|pakoras?|puffs?|ladd?oo|ladd?u|sweets?|unniyappam|pazham pori|achappam|namkeen|cookies?|fries)\b|സമോസ|ചിപ്സ്|വട|മുറുക്ക്|പലഹാരം|പലഹാര|ഉണ്ണിയപ്പം|പഴംപൊരി|ലഡു|ലഡ്ഡു|സ്നാക്ക്|സ്നാക്സ്|समोस|नमकीन|चिप्स|मिठाई|लड्डू|पकौड़|स्नैक',
+  r'\b(snacks?|samosas?|chips|crisps|murukku|mixture|biscuits?|cutlets?|vada[i]?|pakoras?|puffs?|ladd?oo|ladd?u|sweets?|unniyappam|pazham pori|achappam|namkeen|cookies?|fries)\b|സമോസ|ചിപ്സ്|വട|മുറുക്ക്|പലഹാരം|പലഹാര|ഉണ്ണിയപ്പം|പഴംപൊരി|ലഡു|ലഡ്ഡു|സ്നാക്ക്|സ്നാക്സ്|समोस|नमकीन|चिप्स|मिठाई|लड्डू|पकौड़|स्नैक'
+  r'|சமோசா|சிப்ஸ்|முறுக்கு|வடை|பலகார|சிற்றுண்டி|இனிப்பு|லட்டு'
+  r'|ಸಮೋಸ|ಚಿಪ್ಸ್|ಚಕ್ಕುಲಿ|ಮುರುಕು|ಪಕೋಡ|ತಿಂಡಿ|ಸಿಹಿ|ಲಡ್ಡು'
+  r'|సమోసా|చిప్స్|మురుకు|జంతిక|పకోడీ|చిరుతిం|స్వీట్లు|లడ్డు|లడ్డూ',
 );
 final _food = RegExp(
-  r'\b(food|cater(ing)?|canteen|kitchen|meals?|lunch(es)?|dinner|breakfast|tiffin|thali|sadh?ya|curr(y|ies)|chicken|parott?a|porott?a|chapatis?|rotis?|idli|dosa|puttu|payasam|breads?|bakery|restaurant|sandwich(es)?|soups?)\b|ഊണ്|ഉച്ചഭക്ഷ|ചോറ്|പൊതിച്ചോ|സദ്യ|ലഞ്ച്|കറി|ദോശ|പുട്ട്|അപ്പം|ചിക്കൻ|കാന്റീൻ|കാറ്ററ|ഭക്ഷണ|ഭക്ഷ്യ|പൊറോട്ട|പായസം|खाना|खाने|खाद्य|भोजन|थाली|नाश्ता|इडली|डोसा|रोटी|चिकन|लंच|टिफिन|कैंटीन',
+  r'\b(food|cater(ing)?|canteen|kitchen|meals?|lunch(es)?|dinner|breakfast|tiffin|thali|sadh?ya|curr(y|ies)|chicken|parott?a|porott?a|chapatis?|rotis?|idli|dosa|puttu|payasam|breads?|bakery|restaurant|sandwich(es)?|soups?)\b|ഊണ്|ഉച്ചഭക്ഷ|ചോറ്|പൊതിച്ചോ|സദ്യ|ലഞ്ച്|കറി|ദോശ|പുട്ട്|അപ്പം|ചിക്കൻ|കാന്റീൻ|കാറ്ററ|ഭക്ഷണ|ഭക്ഷ്യ|പൊറോട്ട|പായസം|खाना|खाने|खाद्य|भोजन|थाली|नाश्ता|इडली|डोसा|रोटी|चिकन|लंच|टिफिन|कैंटीन'
+  r'|உணவ|சாப்பாடு|சோறு|சமையல்|கேட்டரிங்|கேன்டீன்|சிக்கன்|இட்லி|தோசை|பரோட்டா|பேக்கரி'
+  r'|ಊಟ|ಆಹಾರ|ಅಡುಗೆ|ಉಪಾಹಾರ|ಕೇಟರಿಂಗ್|ಕ್ಯಾಂಟೀನ್|ಚಿಕನ್|ಇಡ್ಲಿ|ದೋಸೆ|ಬೇಕರಿ'
+  r'|భోజన|ఆహార|వంట|క్యాటరింగ్|కేటరింగ్|క్యాంటీన్|చికెన్|ఇడ్లీ|దోసె|బేకరీ',
 );
 final _craft = RegExp(
-  r'\b(crafts?|handicrafts?|baskets?|bamboo|wicker|coir|mats?|cane|palm leaf|handmade)\b|കുട്ട|കൊട്ട|കരകൗശല|പായ|കയർ|മുള|हस्तशिल्प|टोकरी|बाँस|बांस|चटाई',
+  r'\b(crafts?|handicrafts?|baskets?|bamboo|wicker|coir|mats?|cane|palm leaf|handmade)\b|കുട്ട|കൊട്ട|കരകൗശല|പായ|കയർ|മുള|हस्तशिल्प|टोकरी|बाँस|बांस|चटाई'
+  r'|கைவினை|கூடை|மூங்கில்|கயிறு|பாய்|ಕರಕುಶಲ|ಹಸ್ತಶಿಲ್ಪ|ಕೈಕೆಲಸ|ಬುಟ್ಟಿ|ಬಿದಿರು|ಚಾಪೆ'
+  r'|హస్తకళ|చేతి ?పన|బుట్ట|వెదురు|చాప',
 );
 
 String _plain(String? input) => (input ?? '')
@@ -70,7 +93,7 @@ ProductKind? _identify(String text) {
   if (_cake.hasMatch(text)) return ProductKind.cake;
   if (_snack.hasMatch(text)) return ProductKind.snack;
   if (_mandhi.hasMatch(text)) {
-    return _veg.hasMatch(text) && !text.contains('non veg')
+    return _veg.hasMatch(text) && !_nonVeg.hasMatch(text)
         ? ProductKind.rice
         : ProductKind.mandhi;
   }

@@ -213,7 +213,7 @@ void main() {
     expect(find.byType(ReadAloud), findsNothing);
   });
 
-  for (final lang in ['ml', 'hi']) {
+  for (final lang in Words.languageNames.keys.where((code) => code != 'en')) {
     testWidgets('narrow $lang dashboard supports large type', (t) async {
       await _show(t, _LeaderSession(), language: lang, scale: 2);
       expect(t.takeException(), isNull);

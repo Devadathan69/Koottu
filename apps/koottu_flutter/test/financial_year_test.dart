@@ -226,7 +226,9 @@ void main() {
     },
   );
 
-  for (final language in ['hi', 'ml']) {
+  for (final language in Words.languageNames.keys.where(
+    (code) => code != 'en',
+  )) {
     testWidgets('Narrow $language report includes a localized ledger warning', (
       tester,
     ) async {

@@ -57,7 +57,11 @@ class IntakeSession extends Session {
   }
 
   @override
-  Future<void> enqueueVoice(String name, String key) async => voiceDraft = name;
+  Future<void> enqueueVoice(
+    String name,
+    String key, {
+    String? recordedIn,
+  }) async => voiceDraft = name;
 
   @override
   Future<void> synchronize({bool retryFailed = false}) async {

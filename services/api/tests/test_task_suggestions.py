@@ -1,6 +1,7 @@
 """Order-scoped previews must not apply a plan or change any worker's offer."""
 
 from uuid import uuid4
+from typing import get_args
 
 import pytest
 from sqlalchemy.orm import Session
@@ -189,6 +190,12 @@ def test_rate_limit_only_charges_new_requests(person, monkeypatch):
     ("Mango pickles", "en", "Mix pickle"),
     ("Cloth bags", "hi", "बैग सिलें"),
     ("തുണിസഞ്ചി", "ml", "ബാഗുകൾ തയ്ക്കുക"),
+    ("சைவ மந்தி", "ta", "காய்கறிகளைத் தயார் செய்யவும்"),
+    ("ಚಿಕನ್ ಮಂದಿ", "kn", "ಚಿಕನ್ ಸಿದ್ಧಪಡಿಸಿ"),
+    ("వెజ్ మండి", "te", "కూరగాయలు సిద్ధం చేయండి"),
+    ("மாங்காய் ஊறுகாய்", "ta", "ஊறுகாயைக் கலக்கவும்"),
+    ("ಹಣ್ಣಿನ ಕೇಕ್", "kn", "ಕೇಕ್ ಬೇಯಿಸಿ"),
+    ("గుడ్డ సంచులు", "te", "సంచులు కుట్టండి"),
     ("Candles", "en", "Make the product"),
 ])
 def test_local_products_and_languages(product, language, label):
@@ -196,6 +203,46 @@ def test_local_products_and_languages(product, language, label):
     assert result.pop("source") == "template"
     plan = s.WorkPlanPhases.model_validate(result)
     assert label in [name for phase in plan.phases for name in phase]
+
+
+def test_all_supported_languages_have_complete_valid_task_templates():
+    assert set(get_args(s.Locale)) == suggestions.SCRIPT.keys() == suggestions.LOCALES.keys()
+    for labels in suggestions.LABELS.values():
+        assert len(labels) == len(suggestions.LOCALES)
+    for language in suggestions.LOCALES:
+        for product in ("Mandhi", "Cloth bags", "Pickles", "Cake", "Meals", "Crafts"):
+            for pickup in (True, False):
+                plan = suggestions._template({"product": product}, None, language, pickup)
+                assert plan.bottleneck in [task for phase in plan.phases for task in phase]
+
+
+@pytest.mark.parametrize("locale, cook, deliver, unsafe", [
+    ("ta", "மந்தி சமைக்கவும்", "ஆர்டரைக் கொண்டு சேர்க்கவும்", "பணம் செலுத்தவும்"),
+    ("kn", "ಮಂದಿ ಬೇಯಿಸಿ", "ಆರ್ಡರ್ ತಲುಪಿಸಿ", "ಪಾವತಿಸಿ"),
+    ("te", "మందీ వండండి", "ఆర్డర్ చేరవేయండి", "చెల్లించండి"),
+])
+def test_localized_task_proposals_honor_language_and_commitments(
+    person, web, monkeypatch, locale, cook, deliver, unsafe,
+):
+    set_mandhi(web, committed=True)
+    lead = person("leader")
+    proposal = {"phases": [[cook], [deliver]], "bottleneck": cook}
+
+    def generate(system, message, *_):
+        assert message["language"] == locale
+        return "suggest_work_phases", proposal, ""
+
+    configure(monkeypatch, generate)
+    result = lead.post(PATH, {**BODY, "language": locale})
+    assert result["source"] == "ai"
+    assert result["retained_tasks"] == {"production": cook}
+    assert result["phases"] == [["production"], [deliver]]
+    for wrong in ("Deliver", unsafe):
+        proposal["phases"][-1] = [wrong]
+        fallback = lead.post(PATH, {**BODY, "language": locale})
+        assert fallback["source"] == "template"
+        assert fallback["phases"][-1] == [deliver]
+        assert fallback["retained_tasks"] == {"production": cook}
 
 
 @pytest.mark.parametrize("phases,slow", [

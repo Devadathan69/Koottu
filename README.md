@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://github.com/Devadathan69/Koottu/actions/workflows/check.yml"><img src="https://github.com/Devadathan69/Koottu/actions/workflows/check.yml/badge.svg?branch=main" alt="Koottu checks on main"></a>
-  &nbsp; English &nbsp; · &nbsp; മലയാളം &nbsp; · &nbsp; हिन्दी
+  &nbsp; English &nbsp; · &nbsp; മലയാളം &nbsp; · &nbsp; हिन्दी &nbsp; · &nbsp; தமிழ் &nbsp; · &nbsp; ಕನ್ನಡ &nbsp; · &nbsp; తెలుగు
 </p>
 
 <p align="center">
@@ -57,6 +57,8 @@ The [signed Android app](https://github.com/Devadathan69/Koottu/releases/downloa
 > Approvals require a connection. Check the in-app inbox for updates in this build, which has native Android push disabled. Koottu records payments and balances. Money transfers happen outside the app.
 
 ## Run the local demo
+
+Choose **Language** on the welcome or sign-in screen, or switch languages later in **Settings**. This source version adds Tamil, Kannada and Telugu alongside English, Malayalam and Hindi. The app includes the fonts and labels for offline use. Voice transcription needs a connection and a configured speech provider. The published v0.1.1 APK predates these three languages.
 
 Use **Python 3.12** and **Flutter 3.44.2 stable** with web support. The local demo uses synthetic accounts and a separate SQLite database. You can type orders without configuring speech credentials.
 

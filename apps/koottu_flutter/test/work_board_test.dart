@@ -196,7 +196,7 @@ void main() {
     expect(find.text('Sample review'), findsOneWidget);
     expect(find.text('Start work'), findsNothing);
   });
-  for (final lang in ['en', 'ml', 'hi']) {
+  for (final lang in Words.languageNames.keys) {
     testWidgets('Parallel plan on a 320px screen, large type in $lang', (
       t,
     ) async {

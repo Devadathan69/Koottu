@@ -14,7 +14,7 @@ def main():
     )
     p.add_argument("origin")
     p.add_argument("recording", type=Path)
-    p.add_argument("--language", choices=["ml", "hi", "en"], required=True)
+    p.add_argument("--language", choices=["ml", "hi", "en", "ta", "kn", "te"], required=True)
     p.add_argument("--title", help="Use only to keep a visible staging draft after transcription.")
     p.add_argument("--expected-date", help="Optional expected delivery day in YYYY-MM-DD format.")
     p.add_argument("--expected-quantity", type=int, required=True)

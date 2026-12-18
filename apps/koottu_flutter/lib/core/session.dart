@@ -8,6 +8,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:koottu_io/koottu_io.dart' as io;
 import 'package:uuid/uuid.dart';
 import 'api_issue.dart';
+import 'digits.dart';
+import 'language.dart' show Words;
 import 'phone.dart';
 import 'pilot_origin.dart';
 
@@ -39,6 +41,15 @@ class Session extends ChangeNotifier {
   String? selectedGroup;
   Json? me;
   String language = 'en';
+  // A language selected on this device, including before OTP sign-in, takes
+  // precedence over a new profile's default and subsequent group refreshes.
+  String? _deviceLanguage;
+
+  void _resolveLanguage() {
+    final code = _deviceLanguage ?? me?['profile']?['locale'];
+    language = Words.languageNames.containsKey(code) ? code as String : 'en';
+  }
+
   // Like the text scale, this is a preference for this device. It grants
   // no extra access and includes no account or group data.
   bool simpleMode = false;
@@ -164,7 +175,7 @@ class Session extends ChangeNotifier {
     }
     final result = await auth('POST', 'verify', {
       'email': contact.trim(),
-      'token': code.trim(),
+      'token': normalizeDigits(code.trim()),
       'type': newPassword != null ? 'recovery' : 'email',
     });
     _checkSession(initial);
@@ -346,7 +357,11 @@ class Session extends ChangeNotifier {
     startupError = null;
     try {
       final originReady = _api.ready;
-      language = await io.readLocal('language') ?? 'en';
+      final savedLanguage = await syncStore.read('language');
+      _deviceLanguage = Words.languageNames.containsKey(savedLanguage)
+          ? savedLanguage
+          : null;
+      _resolveLanguage();
       simpleMode = await syncStore.read('simpleMode') == 'true';
       // The identity and selected group must come from the same account and
       // the same successful /me response, even after an interrupted switch.
@@ -368,6 +383,7 @@ class Session extends ChangeNotifier {
           final owner = sessionSubject(token!);
           if (owner != null && owner == record['profile']?['id']) {
             me = record;
+            _resolveLanguage();
             selectedGroup = record['group']?['id'];
           }
         }
@@ -452,7 +468,7 @@ class Session extends ChangeNotifier {
     }
     selectedGroup = resolved;
     me = {...result, if (linked) 'phone_linked': true};
-    language = result['profile']?['locale'] ?? language;
+    _resolveLanguage();
     demo = developerDemo && result['environment'] == 'demo';
     final active = generation;
     await syncStore.write('identity', jsonEncode(me));
@@ -564,10 +580,18 @@ class Session extends ChangeNotifier {
   }
 
   Future<void> setLanguage(String code) async {
-    language = code;
-    await io.writeLocal('language', code);
+    if (!Words.languageNames.containsKey(code)) {
+      throw ArgumentError.value(code, 'code', 'Unsupported language');
+    }
+    final active = generation;
+    try {
+      await syncStore.write('language', code);
+    } catch (_) {
+      throw const ApiIssue('persistent_storage_unavailable', 0);
+    }
+    _deviceLanguage = language = code;
     notifyListeners();
-    if (token != null) {
+    if (token != null && active == generation && me?['needs_consent'] != true) {
       await request('POST', '/me/preferences', body: {'locale': code});
     }
   }
@@ -855,17 +879,21 @@ class Session extends ChangeNotifier {
     '$_queuePrefix$key',
     jsonEncode({'id': key, 'kind': 'draft', 'state': 'queued', 'body': body}),
   );
-  Future<void> enqueueVoice(String name, String key) => syncStore.insertOnce(
-    '$_queuePrefix$key',
-    jsonEncode({
-      'id': key,
-      'kind': 'audio',
-      'state': 'queued',
-      'draft': name,
-      'language': language,
-      'speech_key': uuid.v4(),
-    }),
-  );
+  Future<void> enqueueVoice(String name, String key, {String? recordedIn}) =>
+      syncStore.insertOnce(
+        '$_queuePrefix$key',
+        jsonEncode({
+          'id': key,
+          'kind': 'audio',
+          'state': 'queued',
+          'draft': name,
+          // A saved recording may be reviewed after switching languages.
+          'language': Words.languageNames.containsKey(recordedIn)
+              ? recordedIn
+              : language,
+          'speech_key': uuid.v4(),
+        }),
+      );
   Future<Json?> queued(String key) async {
     final scope = _queuePrefix, epoch = generation;
     final raw = await syncStore.read('$scope$key');

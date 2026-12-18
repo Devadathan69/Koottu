@@ -35,6 +35,9 @@ flutter:
     - assets/fonts/OFL-Latin.txt
     - assets/fonts/OFL-Malayalam.txt
     - assets/fonts/OFL-Devanagari.txt
+    - assets/fonts/OFL-Tamil.txt
+    - assets/fonts/OFL-Kannada.txt
+    - assets/fonts/OFL-Telugu.txt
     - lib/l10n/
   fonts:
     - family: Roboto
@@ -51,4 +54,13 @@ flutter:
     - family: Noto Sans Devanagari
       fonts:
         - asset: assets/fonts/NotoSansDevanagari.ttf
+    - family: Noto Sans Tamil
+      fonts:
+        - asset: assets/fonts/NotoSansTamil.ttf
+    - family: Noto Sans Kannada
+      fonts:
+        - asset: assets/fonts/NotoSansKannada.ttf
+    - family: Noto Sans Telugu
+      fonts:
+        - asset: assets/fonts/NotoSansTelugu.ttf
 

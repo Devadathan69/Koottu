@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import '../core/digits.dart';
 import '../core/language.dart';
 import '../core/phone.dart';
 import '../core/session.dart';
 import 'ui.dart';
+
+export '../core/digits.dart' show normalizeDigits;
 
 class Input {
   final String key, label, initial, kind;
@@ -276,14 +279,6 @@ String? normalizeBuyerContact(String raw) {
     return null;
   }
 }
-
-String normalizeDigits(String input) => String.fromCharCodes(
-  input.runes.map((code) {
-    if (code >= 0x0966 && code <= 0x096f) return 48 + code - 0x0966;
-    if (code >= 0x0d66 && code <= 0x0d6f) return 48 + code - 0x0d66;
-    return code;
-  }),
-);
 
 int? parseWhole(String input, {bool signed = false}) {
   final value = normalizeDigits(input.trim());

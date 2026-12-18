@@ -1,14 +1,24 @@
 /* Data-only web push. Keep shared-device lock-screen notifications generic. */
+const inboxText = new Map([
+  ['en', 'Open Koottu to review your inbox.'],
+  ['ml', 'സന്ദേശങ്ങൾ കാണാൻ Koottu തുറക്കുക.'],
+  ['hi', 'संदेश देखने के लिए Koottu खोलें।'],
+  ['ta', 'செய்திகளைக் காண Koottu செயலியைத் திறக்கவும்.'],
+  ['kn', 'ಸಂದೇಶಗಳನ್ನು ನೋಡಲು Koottu ತೆರೆಯಿರಿ.'],
+  ['te', 'సందేశాలను చూడటానికి Koottu తెరవండి.'],
+]);
+
 function taskId(value) {
   return typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)
     ? value : null;
 }
 
 self.addEventListener('push', event => {
-  let task = null;
-  try { task = taskId(event.data?.json()?.data?.task_id); } catch { /* Open the inbox. */ }
+  let payload;
+  try { payload = event.data?.json()?.data; } catch { /* Open the inbox. */ }
+  const task = taskId(payload?.task_id);
   event.waitUntil(self.registration.showNotification('Koottu', {
-    body: 'Open Koottu to review your inbox.',
+    body: inboxText.get(payload?.locale) || inboxText.get('en'),
     icon: '/icons/Icon-192.png',
     tag: task ? 'koottu-' + task : 'koottu-inbox',
     data: { task_id: task },

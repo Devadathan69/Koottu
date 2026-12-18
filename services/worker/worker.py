@@ -51,7 +51,19 @@ def claim(engine, settings):
         return {**job, "claim": claim_id, "attempts": job["attempts"] + 1}
 
 
-def notify(token, task_id):
+# Keep lock-screen text generic even on shared devices. Only send a language
+# code from this allowlist to the web worker, never account or order details.
+INBOX_TEXT = {
+    "en": "Open Koottu to review your inbox.",
+    "ml": "സന്ദേശങ്ങൾ കാണാൻ Koottu തുറക്കുക.",
+    "hi": "संदेश देखने के लिए Koottu खोलें।",
+    "ta": "செய்திகளைக் காண Koottu செயலியைத் திறக்கவும்.",
+    "kn": "ಸಂದೇಶಗಳನ್ನು ನೋಡಲು Koottu ತೆರೆಯಿರಿ.",
+    "te": "సందేశాలను చూడటానికి Koottu తెరవండి.",
+}
+
+
+def notify(token, task_id, locale="en"):
     if not (os.getenv("GOOGLE_APPLICATION_CREDENTIALS") or os.getenv("FCM_SERVICE_ACCOUNT_JSON")):
         raise RuntimeError("push_not_configured")
     import firebase_admin
@@ -62,14 +74,16 @@ def notify(token, task_id):
         raw = os.getenv("FCM_SERVICE_ACCOUNT_JSON")
         credential = credentials.Certificate(json.loads(raw)) if raw else None
         firebase_admin.initialize_app(credential, options={"httpTimeout": 10})
+    if locale not in INBOX_TEXT:
+        locale = "en"
     try:
         messaging.send(
             messaging.Message(
                 token=token,
-                data={"task_id": task_id},
+                data={"task_id": task_id, "locale": locale},
                 android=messaging.AndroidConfig(
                     notification=messaging.AndroidNotification(
-                        title="Koottu", body="Open Koottu to review your inbox.", tag=task_id
+                        title="Koottu", body=INBOX_TEXT[locale], tag=task_id
                     )
                 ),
             )
@@ -89,7 +103,7 @@ def quiet_until(now, prefs):
     return (boundary + timedelta(days=local.hour >= end)).astimezone(now.tzinfo)
 
 
-def deliver(engine, settings, job, send=notify):
+def deliver(engine, settings, job, send=None):
     with Session(engine) as db, db.begin():
         d.start(db)
         row = (
@@ -186,7 +200,10 @@ def deliver(engine, settings, job, send=notify):
         attempts = delivery.get(device["id"], {}).get("attempts", 0) + 1
         record = {"attempts": attempts}
         try:
-            result = send(device["token"], task["id"])
+            if send is None:
+                result = notify(device["token"], task["id"], profile["locale"])
+            else:
+                result = send(device["token"], task["id"])
             if result == "unregistered":
                 record["state"] = "unregistered"
                 db.execute(
